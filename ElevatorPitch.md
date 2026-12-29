@@ -23,7 +23,7 @@ Everything below works and was checked by running the real app. Four of the seve
 ### The editor
 - Rope-backed text buffer with undo/redo, mouse and keyboard selection, clipboard, word movement and auto-indent.
 - Syntax highlighting for Rust, Python, JavaScript, TypeScript, JSON and TOML.
-- Find and replace in a file (case, whole-word and regex options), horizontal scroll, configurable font, size and tab width.
+- Find and replace in a file (case, whole-word and regex options), soft word wrap, horizontal scroll, configurable font, size and tab width. Big files are highlighted on a background thread so typing stays smooth.
 
 ### The workspace
 - File explorer with new, rename and delete (delete goes to the Recycle Bin) and a right-click menu.
@@ -33,18 +33,20 @@ Everything below works and was checked by running the real app. Four of the seve
 - Safety: unsaved-change prompts, automatic reload of files changed on disk (with a conflict warning if you have unsaved edits), Save As, Open Folder.
 
 ### Terminal and git
-- Docked terminal (ConPTY, PowerShell by default) with colors, scrollback, tabs and resizing.
-- Source-control panel: stage, unstage, commit, push, pull, branch switch and create, and a colored diff for each file. It uses your own `git`, so your credentials and hooks apply.
+- Docked terminal (ConPTY, PowerShell by default) with colors, scrollback, tabs, resizing, and mouse text selection with copy and paste.
+- Source-control panel: stage, unstage, discard, commit, push, pull, branch switch and create, and a colored diff for each file. It uses your own `git`, so your credentials and hooks apply.
 
 ### The AI agent
 - A Claude-powered chat panel (Ctrl+Shift+A) that streams its answers.
 - It reads and searches your project on its own, but **asks before it writes a file or runs a command**. You see a diff or the exact command first.
 - It cannot touch anything outside your project folder, you can stop it at any moment, and **"Undo Last Run" restores every file it changed**.
 - Your API key lives in the environment or in Windows Credential Manager, never in your project.
+- Conversations and undo checkpoints are saved per project, so they survive a restart.
 
 ### By the numbers
 - 8 Rust crates in one workspace (`buffer`, `syntax`, `workspace`, `commands`, `terminal`, `git`, `agent`, `app`).
-- 76 automated tests, clippy-clean, with CI configured for Windows.
+- 90 automated tests, clippy-clean, with CI configured for Windows.
+- A packaged installer (`tools/package.ps1`): a 7 MB zip with a per-user install script, and an app icon.
 
 ### Honest status
 - The agent has been run end to end against a scripted stand-in for the API, but **not yet against the live Anthropic API**. The first live run is the real test.
@@ -63,10 +65,10 @@ Everything below works and was checked by running the real app. Four of the seve
 M5 and M6 are large projects in their own right. M5 needs an index and embeddings, language-aware analysis and a safe benchmark runner. M6 changes how the editor stores text, so that edits merge instead of conflict.
 
 ### Smaller things on the list
-- Word wrap and multi-cursor editing.
-- Text selection and copy in the terminal, and split terminals.
-- Saving agent conversations between sessions, and keeping undo history across restarts.
-- An installer and an app icon.
+- Multi-cursor editing.
+- Split terminals (side by side).
+- Proportional-font support (the editor assumes a monospace font).
+- A code-signed installer (the current one is an unsigned zip with a script).
 
 ---
 

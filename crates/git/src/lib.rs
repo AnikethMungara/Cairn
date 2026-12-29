@@ -122,6 +122,16 @@ impl Repo {
         run(&self.root, &["reset", "-q"]).map(|_| ())
     }
 
+    /// Throw away the working-tree changes of one file (staged changes are kept).
+    /// Untracked files are deleted. This cannot be undone.
+    pub fn discard(&self, path: &str, untracked: bool) -> Result<(), String> {
+        if untracked {
+            run(&self.root, &["clean", "-f", "-q", "--", path]).map(|_| ())
+        } else {
+            run(&self.root, &["restore", "--", path]).map(|_| ())
+        }
+    }
+
     pub fn commit(&self, message: &str) -> Result<String, String> {
         if message.trim().is_empty() {
             return Err("Enter a commit message".into());
@@ -406,6 +416,38 @@ mod tests {
         assert_eq!(r.diff("a.txt", false, false).unwrap(), "(no differences)\n");
         // Nothing staged: commit fails with git's message.
         assert!(r.commit("empty").is_err());
+    }
+
+    #[test]
+    fn discard_restores_or_deletes() {
+        let (d, r) = repo();
+        let p = d.path();
+        let read = |name: &str| {
+            fs::read_to_string(p.join(name))
+                .unwrap()
+                .replace("\r\n", "\n")
+        };
+        fs::write(p.join("a.txt"), "one\n").unwrap();
+        r.stage_all().unwrap();
+        r.commit("init").unwrap();
+
+        fs::write(p.join("a.txt"), "changed\n").unwrap();
+        r.discard("a.txt", false).unwrap();
+        assert_eq!(read("a.txt"), "one\n");
+        assert!(r.status().unwrap().is_clean());
+
+        fs::write(p.join("new.txt"), "x").unwrap();
+        assert_eq!(r.status().unwrap().untracked, vec!["new.txt"]);
+        r.discard("new.txt", true).unwrap();
+        assert!(!p.join("new.txt").exists());
+
+        // Staged work survives a discard of the working-tree side.
+        fs::write(p.join("a.txt"), "staged\n").unwrap();
+        r.stage(&["a.txt".into()]).unwrap();
+        fs::write(p.join("a.txt"), "unstaged on top\n").unwrap();
+        r.discard("a.txt", false).unwrap();
+        assert_eq!(read("a.txt"), "staged\n");
+        assert_eq!(r.status().unwrap().staged.len(), 1);
     }
 
     #[test]

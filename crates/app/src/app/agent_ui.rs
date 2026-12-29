@@ -10,6 +10,7 @@ use agent::convo::{self, Checkpoint};
 use agent::tools::{self, Risk, ToolCall, ToolResult};
 use buffer::Buffer;
 use gpui::{Context, ScrollHandle};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::*;
@@ -17,7 +18,7 @@ use super::*;
 /// Safety valve: model calls per user message.
 const MAX_STEPS: usize = 30;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum ToolStatus {
     /// Waiting for the user to approve.
     Pending,
@@ -27,7 +28,7 @@ pub enum ToolStatus {
     Rejected,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Item {
     User(String),
     Assistant(String),
@@ -488,6 +489,55 @@ impl Cairn {
         cx.notify();
     }
 
+    /// Where this project's conversation and undo checkpoints are saved.
+    fn agent_store_dir(&self) -> PathBuf {
+        agent::store::project_dir(&keybindings_path().with_file_name("agent"), &self.root)
+    }
+
+    /// Write the conversation and checkpoints to disk (failures are not fatal).
+    pub fn save_agent(&self) {
+        let dir = self.agent_store_dir();
+        let value = serde_json::json!({
+            "items": self.agent.items,
+            "messages": self.agent.messages,
+        });
+        let _ = agent::store::save_conversation(&dir, &value);
+        let _ = agent::store::save_checkpoints(&dir, &self.agent.checkpoints);
+    }
+
+    /// Restore this project's saved conversation and checkpoints.
+    pub fn load_agent(&mut self) {
+        let dir = self.agent_store_dir();
+        if let Some(v) = agent::store::load_conversation(&dir) {
+            let items: Vec<Item> = serde_json::from_value(v["items"].clone()).unwrap_or_default();
+            let messages: Vec<Value> =
+                serde_json::from_value(v["messages"].clone()).unwrap_or_default();
+            self.agent.items = items;
+            self.agent.messages = messages;
+            // A run that was interrupted leaves tool calls without results.
+            convo::close_dangling_tool_use(
+                &mut self.agent.messages,
+                "The session ended before this ran",
+            );
+            for item in &mut self.agent.items {
+                if let Item::Tool { status, .. } = item {
+                    if matches!(status, ToolStatus::Pending | ToolStatus::Running) {
+                        *status = ToolStatus::Rejected;
+                    }
+                }
+            }
+        }
+        self.agent.checkpoints = agent::store::load_checkpoints(&dir);
+    }
+
+    /// Opening another folder: save this project's chat, then load the new one's.
+    pub fn agent_switch_project(&mut self, cx: &mut Context<Self>) {
+        if self.agent.running {
+            self.agent_stop(cx);
+        }
+        self.save_agent();
+    }
+
     /// End of a run: keep the checkpoint if files changed.
     fn finish_run(&mut self) {
         let cp = std::mem::take(&mut self.agent.current);
@@ -499,6 +549,7 @@ impl Cairn {
             self.agent.checkpoints.push(cp);
         }
         self.agent.scroll.scroll_to_bottom();
+        self.save_agent();
     }
 
     pub fn agent_revert(&mut self, cx: &mut Context<Self>) {
@@ -517,6 +568,7 @@ impl Cairn {
                     cp.label
                 )));
                 self.say(format!("Restored {n} file(s)"));
+                self.save_agent();
                 self.poll_disk(cx);
             }
             Err(e) => {
@@ -538,6 +590,7 @@ impl Cairn {
         self.agent = AgentState::new(tx);
         self.agent.auto_edits = auto;
         self.agent.checkpoints = checkpoints; // undo still works after clearing the view
+        self.save_agent();
         cx.notify();
     }
 }

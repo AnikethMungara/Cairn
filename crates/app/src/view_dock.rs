@@ -68,6 +68,30 @@ impl Cairn {
                     .child(name)
                     .child(div().text_xs().text_color(rgb(DIM)).pl(px(6.0)).child(dir)),
             )
+            .when(!staged, |d| {
+                let discard_path = path.to_string();
+                d.child(small_button("git-discard", "↶").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let title = if untracked {
+                            format!("Delete the new file {discard_path}? This cannot be undone.")
+                        } else {
+                            format!(
+                                "Discard your changes to {discard_path}? This cannot be undone."
+                            )
+                        };
+                        this.open_prompt(
+                            PromptKind::GitDiscard {
+                                path: discard_path.clone(),
+                                untracked,
+                            },
+                            title,
+                            "",
+                        );
+                        cx.stop_propagation();
+                        cx.notify();
+                    },
+                )))
+            })
             .child(
                 small_button(
                     if staged { "git-unstage" } else { "git-stage" },
@@ -329,7 +353,9 @@ impl Cairn {
         let line_h = self.settings.line_height();
         let focused = self.focus_target == Focus::Terminal;
         let active = self.term_active.min(self.terminals.len() - 1);
-        let snap = self.terminals[active].term.snapshot(focused);
+        let snap = self.terminals[active]
+            .term
+            .snapshot_with(focused, self.term_sel);
 
         let tabs = self.terminals.iter().enumerate().map(|(i, t)| {
             let is_active = i == active;
@@ -445,9 +471,38 @@ impl Cairn {
                         .text_size(px(self.settings.font_size))
                         .on_mouse_down(
                             MouseButton::Left,
+                            cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
+                                this.focus_target = Focus::Terminal;
+                                window.focus(&this.focus, cx);
+                                this.term_mouse_down(
+                                    f32::from(ev.position.x),
+                                    f32::from(ev.position.y),
+                                );
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                            if ev.pressed_button == Some(MouseButton::Left) && this.drag.is_none() {
+                                this.term_mouse_drag(
+                                    f32::from(ev.position.x),
+                                    f32::from(ev.position.y),
+                                );
+                                cx.notify();
+                            }
+                        }))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.term_mouse_up();
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
                             cx.listener(|this, _, window, cx| {
                                 this.focus_target = Focus::Terminal;
                                 window.focus(&this.focus, cx);
+                                this.term_right_click(cx);
                                 cx.notify();
                             }),
                         )

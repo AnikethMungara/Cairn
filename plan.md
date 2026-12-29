@@ -116,6 +116,11 @@ Each milestone ends in something runnable and verified.
 - **Not verified:** a call to the real Anthropic API. The request shape follows the current API reference, but the first live run is the real test.
 - Known gaps: checkpoints live in memory (lost on restart) and cover write/edit only, not what a command changed; no conversation history between sessions; chat text is plain (code fences get a block, no full Markdown); no image or file attachments; single conversation at a time.
 
+### Limitations pass (after M4)
+Fixed: terminal text selection and copy (mouse drag, Ctrl+Shift+C, or Ctrl+C while text is selected; right-click copies or pastes); soft word wrap (Alt+Shift+W or `word_wrap` in settings; arrows move by visual row, clicks and find land correctly); big files are highlighted on a background thread; agent conversations and undo checkpoints are saved per project (`%APPDATA%\Cairngent`) and restored on start; git "discard changes" with a confirm step; an app icon (embedded in the exe and shown in the title bar) and `tools/package.ps1`, which builds a 7 MB zip with a per-user installer.
+Verified by driving the real window (word wrap, terminal copy to the clipboard, git discard, restart persistence of an agent chat) and by unit tests (wrap map, selection, checkpoint store, discard against real repos). The packaged zip was installed, launched and uninstalled from a temporary folder.
+Not fixed (needs a deeper change): multi-cursor editing (the buffer holds one selection), proportional fonts (hit-testing assumes a fixed character width), side-by-side split terminals, code signing.
+
 ### M5 — Beacon engine
 - Tree-sitter AST analysis and complexity metrics.
 - Function-level chunking, embeddings and retrieval (RAG).

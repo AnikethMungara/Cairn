@@ -4,6 +4,7 @@
 pub mod api;
 pub mod convo;
 pub mod key;
+pub mod store;
 pub mod tools;
 
 pub use api::{ApiConfig, Event, Turn};

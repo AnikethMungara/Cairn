@@ -14,11 +14,11 @@ With no argument it opens the current directory. Passing a file opens it inside 
 
 ## What works today
 
-- **Editor:** rope-backed buffer, undo/redo, selection (keyboard, mouse, double/triple click), clipboard, word movement, auto-indent, horizontal scroll, tree-sitter highlighting (Rust, Python, JavaScript, TypeScript, JSON, TOML).
+- **Editor:** rope-backed buffer, undo/redo, selection (keyboard, mouse, double/triple click), clipboard, word movement, auto-indent, soft word wrap (Alt+Shift+W), horizontal scroll, tree-sitter highlighting (Rust, Python, JavaScript, TypeScript, JSON, TOML).
 - **Workspace:** file explorer with new/rename/delete (to the Recycle Bin) and a right-click menu, tabs (drag to reorder or move between panes), split panes in rows and columns with draggable dividers, open folder, new untitled file, Save As.
 - **Search:** fuzzy go-to-file (Ctrl+P), command palette (Ctrl+Shift+P), find in file with replace (Ctrl+F / Ctrl+H), project-wide search and replace on a background thread.
-- **Terminal and git:** a docked ConPTY terminal with tabs (Ctrl+`), and a source-control panel (Ctrl+Shift+G) with stage/unstage, commit, push, pull, branches and diffs.
-- **AI agent (Ctrl+Shift+A):** a Claude coding agent that reads and searches the project freely and asks before it writes files or runs commands, with Stop and an undo for its file changes. Needs an Anthropic API key (`ANTHROPIC_API_KEY`, or "Agent: Set API Key...", which uses Windows Credential Manager).
+- **Terminal and git:** a docked ConPTY terminal with tabs, mouse text selection and copy (Ctrl+`), and a source-control panel (Ctrl+Shift+G) with stage/unstage, discard, commit, push, pull, branches and diffs.
+- **AI agent (Ctrl+Shift+A):** a Claude coding agent that reads and searches the project freely and asks before it writes files or runs commands, with Stop and an undo for its file changes. Conversations and undo checkpoints are saved per project and survive a restart. Needs an Anthropic API key (`ANTHROPIC_API_KEY`, or "Agent: Set API Key...", which uses Windows Credential Manager).
 - **Safety:** unsaved-change prompts when closing a tab or the window, files changed on disk are reloaded (or flagged if you have unsaved edits), BOM preserved on save.
 
 ## Keybindings
@@ -57,6 +57,10 @@ insert_spaces = true
 | `crates/agent` | Claude API client, agent tools, checkpoints, key storage |
 | `crates/app` | the GPUI application |
 
+## Install
+
+`tools\package.ps1` builds a release and writes `dist\Cairn-<version>-win64.zip` (about 7 MB, no Visual C++ redistributable needed). Unzip it and run `install.ps1` to install for the current user (Start Menu shortcut included, no administrator rights), or `uninstall.ps1` to remove it.
+
 ## Testing
 
 ```
@@ -68,4 +72,4 @@ cargo clippy --workspace --all-targets
 
 ## Known limitations
 
-No word wrap, no multi-cursor, no text selection in the terminal, syntax highlighting reparses the whole file on each edit (skipped above 2 MB), the editor assumes a monospace font, and there is no installer or app icon yet.
+No multi-cursor editing, no split terminals, and the editor assumes a monospace font. Syntax highlighting reparses the whole file on each edit (done on a background thread for big files, and skipped above 2 MB). Up and down arrows move by visual row with word wrap on, but Home/End stay on the logical line.

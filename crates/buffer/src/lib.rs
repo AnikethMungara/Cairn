@@ -24,6 +24,8 @@ pub struct Buffer {
     /// Undo-stack depth at the last `mark_saved`, if that state is still reachable.
     saved_at: Option<usize>,
     readonly: bool,
+    /// Bumped by every change to the text (edit, undo, redo).
+    revision: u64,
 }
 
 fn is_word(c: char) -> bool {
@@ -41,6 +43,11 @@ impl Buffer {
             saved_at: Some(0),
             ..Self::default()
         }
+    }
+
+    /// Changes whenever the text changes; use it to cache work derived from the text.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn text(&self) -> String {
@@ -152,6 +159,7 @@ impl Buffer {
     // ---- editing ---------------------------------------------------------
 
     fn apply(&mut self, e: &Edit) {
+        self.revision += 1;
         let end = e.at + e.removed.chars().count();
         if end > e.at {
             self.rope.remove(e.at..end);
@@ -428,6 +436,23 @@ mod tests {
         b.undo();
         assert!(b.is_modified());
         assert!(!Buffer::new().is_modified());
+    }
+
+    #[test]
+    fn revision_changes_with_text_only() {
+        let mut b = Buffer::from_text("abc");
+        let r0 = b.revision();
+        b.set_cursor(3);
+        b.move_left(false);
+        assert_eq!(b.revision(), r0); // moving the cursor is not a text change
+        b.insert("d");
+        let r1 = b.revision();
+        assert!(r1 > r0);
+        b.undo();
+        let r2 = b.revision();
+        assert!(r2 > r1);
+        b.redo();
+        assert!(b.revision() > r2);
     }
 
     #[test]

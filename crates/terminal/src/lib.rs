@@ -16,6 +16,25 @@ use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 
 pub const DEFAULT_FG: u32 = 0xcdd6f4;
 pub const DEFAULT_BG: u32 = 0x1e1e2e;
+pub const SELECTION_BG: u32 = 0x585b70;
+
+/// A text selection on the visible screen, as (row, col) cells (inclusive).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Selection {
+    pub start: (usize, usize),
+    pub end: (usize, usize),
+}
+
+impl Selection {
+    /// (first, last) in reading order.
+    pub fn ordered(&self) -> ((usize, usize), (usize, usize)) {
+        if self.start <= self.end {
+            (self.start, self.end)
+        } else {
+            (self.end, self.start)
+        }
+    }
+}
 
 const ANSI16: [u32; 16] = [
     0x45475a, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xbac2de, // normal
@@ -303,6 +322,11 @@ impl Terminal {
 
     /// The visible screen as styled runs. With `show_cursor`, the cursor cell is inverted.
     pub fn snapshot(&self, show_cursor: bool) -> Snapshot {
+        self.snapshot_with(show_cursor, None)
+    }
+
+    /// Like `snapshot`, highlighting a text selection.
+    pub fn snapshot_with(&self, show_cursor: bool, selection: Option<Selection>) -> Snapshot {
         let term = self.term.lock();
         let content = term.renderable_content();
         let (cols, rows) = (self.cols, self.rows);
@@ -360,6 +384,20 @@ impl Terminal {
             };
         }
 
+        if let Some(sel) = selection {
+            let ((r0, c0), (r1, c1)) = sel.ordered();
+            for (r, row) in grid.iter_mut().enumerate().take(r1 + 1).skip(r0) {
+                let from = if r == r0 { c0 } else { 0 };
+                let to = if r == r1 { c1 } else { cols.saturating_sub(1) };
+                for cell in row.iter_mut().take(to + 1).skip(from) {
+                    cell.bg = Some(SELECTION_BG);
+                    if cell.fg == SELECTION_BG {
+                        cell.fg = DEFAULT_FG;
+                    }
+                }
+            }
+        }
+
         let mut cursor = None;
         let hide = !term.mode().contains(TermMode::SHOW_CURSOR)
             || content.cursor.shape == CursorShape::Hidden;
@@ -410,6 +448,28 @@ impl Terminal {
             display_offset: content.display_offset,
             cursor,
         }
+    }
+
+    /// The text under `sel` (trailing blanks trimmed on each row).
+    pub fn selected_text(&self, sel: Selection) -> String {
+        let snap = self.snapshot(false);
+        let ((r0, c0), (r1, c1)) = sel.ordered();
+        let mut out = Vec::new();
+        for (r, line) in snap.lines.iter().enumerate().take(r1 + 1).skip(r0) {
+            let row: Vec<char> = line.iter().flat_map(|run| run.text.chars()).collect();
+            let from = if r == r0 { c0 } else { 0 };
+            let to = if r == r1 {
+                (c1 + 1).min(row.len())
+            } else {
+                row.len()
+            };
+            let text: String = row.get(from..to.max(from)).unwrap_or(&[]).iter().collect();
+            out.push(text.trim_end().to_string());
+        }
+        out.join(
+            "
+",
+        )
     }
 
     /// Plain text of the visible screen (for tests and copy).
@@ -638,6 +698,20 @@ mod tests {
     }
 
     #[test]
+    fn selection_ordering() {
+        let s = Selection {
+            start: (3, 5),
+            end: (1, 2),
+        };
+        assert_eq!(s.ordered(), ((1, 2), (3, 5)));
+        let s = Selection {
+            start: (1, 2),
+            end: (1, 2),
+        };
+        assert_eq!(s.ordered(), ((1, 2), (1, 2)));
+    }
+
+    #[test]
     fn palette_colors() {
         assert_eq!(indexed_color(1), 0xf38ba8);
         assert_eq!(indexed_color(16), 0x000000);
@@ -683,6 +757,19 @@ mod tests {
         }
         assert!(text.contains("cairn-ok"), "screen was:\n{text}");
         assert_eq!(t.size(), (80, 10));
+        // Select the row holding the echoed text and read it back; check it is highlighted.
+        let row = t
+            .screen_text()
+            .lines()
+            .position(|l| l.contains("cairn-ok"))
+            .expect("row with output");
+        let sel = Selection {
+            start: (row, 0),
+            end: (row, 79),
+        };
+        assert_eq!(t.selected_text(sel), "cairn-ok");
+        let snap = t.snapshot_with(false, Some(sel));
+        assert!(snap.lines[row].iter().all(|r| r.bg == Some(SELECTION_BG)));
         // A resize is accepted and reflected.
         let mut t = t;
         t.resize(100, 20, 8, 16);

@@ -538,12 +538,20 @@ impl Cairn {
                 .child(
                     uniform_list(
                         ("lines", pane_idx),
-                        doc.buffer.line_count(),
+                        if self.wrapping(pane_idx) { pane.wrap.rows.len() } else { doc.buffer.line_count() },
                         cx.processor(move |this, range: std::ops::Range<usize>, _w, cx| {
                             let focus_target = this.focus_target;
                             let focused_pane = this.focused_pane;
                             let hscroll = this.panes.get(pane_idx).map_or(0, |p| p.hscroll);
-                            let width = this.vis_cols(pane_idx) + 2;
+                            let vis = this.vis_cols(pane_idx) + 2;
+                            let wrapping = this.wrapping(pane_idx);
+                            // (line, first col, end col) for each visual row in view.
+                            let rows: Vec<(usize, usize, usize)> = if wrapping {
+                                let w = &this.panes[pane_idx].wrap;
+                                range.clone().filter_map(|r| w.rows.get(r).copied()).collect()
+                            } else {
+                                range.clone().map(|i| (i, hscroll, usize::MAX)).collect()
+                            };
                             let Some(doc) = this.doc(doc_id) else {
                                 return Vec::new();
                             };
@@ -555,10 +563,16 @@ impl Cairn {
                             let finding = this.find.open
                                 && pane_idx == focused_pane
                                 && this.find.doc == Some(doc_id);
-                            for i in range {
+                            for (k_row, (i, start, end)) in rows.into_iter().enumerate() {
+                                let row_id = range.start + k_row;
                                 let text = doc.buffer.line(i);
+                                let line_len = text.chars().count();
                                 let spans = doc.spans.get(i).unwrap_or(&empty);
-                                let caret = (show_caret && i == cur_line).then_some(cur_col);
+                                let caret = (show_caret && i == cur_line)
+                                    .then_some(cur_col)
+                                    .filter(|&c| {
+                                        !wrapping || (c >= start && (c < end || (c == end && end >= line_len)))
+                                    });
                                 let marks: Vec<Mark> = if finding {
                                     let ms = &this.find.matches;
                                     let first = ms.partition_point(|m| m.line < i);
@@ -577,20 +591,22 @@ impl Cairn {
                                 } else {
                                     Vec::new()
                                 };
+                                let width = if wrapping { end - start } else { vis };
                                 let v = window_line(
                                     &text,
                                     spans,
                                     line_selection(&doc.buffer, i),
                                     &marks,
                                     caret,
-                                    hscroll,
+                                    start,
                                     width,
                                 );
                                 let pieces =
                                     line_pieces(&v.text, &v.spans, v.sel, &v.marks, v.caret);
+                                let gutter = if wrapping && start > 0 { String::new() } else { format!("{}", i + 1) };
                                 items.push(
                                     div()
-                                        .id(("line", pane_idx * 10_000_000 + i))
+                                        .id(("line", pane_idx * 10_000_000 + row_id))
                                         .flex()
                                         .flex_row()
                                         .h(px(line_h))
@@ -599,12 +615,12 @@ impl Cairn {
                                             MouseButton::Left,
                                             cx.listener(move |this, ev, window, cx| {
                                                 this.on_line_down(
-                                                    pane_idx, doc_id, i, ev, window, cx,
+                                                    pane_idx, doc_id, i, start, end, ev, window, cx,
                                                 )
                                             }),
                                         )
                                         .on_mouse_move(cx.listener(move |this, ev, _w, cx| {
-                                            this.on_line_drag(pane_idx, doc_id, i, ev, cx)
+                                            this.on_line_drag(pane_idx, doc_id, i, start, end, ev, cx)
                                         }))
                                         .child(
                                             div()
@@ -618,7 +634,7 @@ impl Cairn {
                                                 } else {
                                                     DIM
                                                 }))
-                                                .child(format!("{}", i + 1)),
+                                                .child(gutter),
                                         )
                                         .child(
                                             div()
@@ -1095,6 +1111,9 @@ impl Render for Cairn {
             x += w + DIVIDER;
         }
         self.layout = layout;
+        for pi in 0..self.panes.len() {
+            self.ensure_wrap(pi);
+        }
 
         if self.find.open && self.find.doc != self.active_doc_id() {
             self.refind(false);

@@ -210,6 +210,46 @@ impl Cairn {
         .detach();
     }
 
+    // ---- syntax highlighting ----------------------------------------------------
+
+    /// Re-highlight after an edit. Small files are done inline; big files are parsed
+    /// on a background thread (the old colors stay until the new ones arrive).
+    pub fn rehighlight_doc(&mut self, id: usize, cx: &mut Context<Self>) {
+        const INLINE_MAX_CHARS: usize = 60_000;
+        let Some(doc) = self.doc_mut(id) else { return };
+        if doc.fixed_spans {
+            return;
+        }
+        if doc.buffer.len_chars() <= INLINE_MAX_CHARS {
+            doc.rehighlight();
+            return;
+        }
+        let Some(lang) = doc.lang else { return };
+        if doc.highlight_pending {
+            return; // the running pass re-checks the revision when it finishes
+        }
+        doc.highlight_pending = true;
+        let rev = doc.buffer.revision();
+        let text = doc.buffer.text();
+        let task = cx
+            .background_executor()
+            .spawn(async move { syntax::highlight(lang, &text) });
+        cx.spawn(async move |this, cx| {
+            let spans = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(d) = this.doc_mut(id) else { return };
+                d.highlight_pending = false;
+                if d.buffer.revision() == rev {
+                    d.spans = spans;
+                } else {
+                    this.rehighlight_doc(id, cx); // edited meanwhile: go again
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     // ---- open folder -----------------------------------------------------------
 
     pub fn open_folder_dialog(&mut self, cx: &mut Context<Self>) {
@@ -227,12 +267,24 @@ impl Cairn {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
+                this.agent_switch_project(cx);
                 this.set_root(path);
+                this.reload_agent_for_root();
                 this.refresh_git(cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// After the root changes: start the agent view fresh and load the new project's chat.
+    pub fn reload_agent_for_root(&mut self) {
+        let tx = self.agent.tx.clone();
+        let auto = self.agent.auto_edits;
+        self.agent = AgentState::new(tx);
+        self.agent.auto_edits = auto;
+        self.agent.key_source = agent::key::source();
+        self.load_agent();
     }
 
     pub fn set_root(&mut self, path: PathBuf) {
@@ -377,6 +429,14 @@ impl Cairn {
         };
         let Some(kind) = p.prompt.clone() else { return };
         let text = p.input.line(0);
+        if let PromptKind::GitDiscard { path, untracked } = kind.clone() {
+            self.close_palette();
+            self.git_op("Discard", false, cx, move |r| {
+                r.discard(&path, untracked)
+                    .map(|_| format!("Discarded changes to {path}"))
+            });
+            return cx.notify();
+        }
         if matches!(kind, PromptKind::ApiKey) {
             match agent::key::save(&text) {
                 Ok(()) => {
@@ -469,7 +529,7 @@ impl Cairn {
                     self.rel_display(&path)
                 ));
             }
-            PromptKind::NewBranch | PromptKind::ApiKey => {}
+            PromptKind::NewBranch | PromptKind::ApiKey | PromptKind::GitDiscard { .. } => {}
             PromptKind::Quit => {
                 self.allow_close = true;
                 window.remove_window();

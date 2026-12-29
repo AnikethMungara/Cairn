@@ -83,6 +83,7 @@ commands! {
     GitPull,         "git_pull",          "Git: Pull (fast-forward only)", [];
     GitCheckout,     "git_checkout",      "Git: Checkout Branch...",       [];
     GitNewBranch,    "git_new_branch",    "Git: Create Branch...",         [];
+    ToggleWordWrap,  "toggle_word_wrap",  "View: Toggle Word Wrap",        ["alt-shift-w"];
     ShowAgent,       "agent_open",        "Agent: Open Chat",              ["ctrl-shift-a"];
     AgentSetKey,     "agent_set_key",     "Agent: Set API Key...",         [];
     AgentClearKey,   "agent_clear_key",   "Agent: Remove Stored API Key",  [];

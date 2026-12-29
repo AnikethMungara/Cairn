@@ -79,6 +79,8 @@ pub struct Doc {
     pub label: Option<String>,
     /// Spans are set explicitly (diffs); never re-highlight.
     pub fixed_spans: bool,
+    /// A background highlight pass is running for this doc.
+    pub highlight_pending: bool,
 }
 
 /// Files above this size are not syntax-highlighted (parsing is not incremental).
@@ -97,6 +99,7 @@ impl Doc {
             overwrite_ok: false,
             untitled,
             label: None,
+            highlight_pending: false,
             fixed_spans: false,
         }
     }
@@ -124,6 +127,70 @@ impl Doc {
     }
 }
 
+/// Soft-wrap layout of the document shown in a pane: one entry per visual row.
+#[derive(Default, Clone)]
+pub struct WrapMap {
+    pub doc: Option<usize>,
+    pub revision: u64,
+    pub cols: usize,
+    /// (line, start col, end col) of each visual row.
+    pub rows: Vec<(usize, usize, usize)>,
+    /// Index of each line's first visual row.
+    pub first_row: Vec<usize>,
+}
+
+impl WrapMap {
+    /// Wrap every line of `buf` at `cols` characters, preferring to break after whitespace.
+    pub fn build(buf: &Buffer, doc: usize, cols: usize) -> WrapMap {
+        let cols = cols.max(4);
+        let n = buf.line_count();
+        let mut rows = Vec::with_capacity(n);
+        let mut first_row = Vec::with_capacity(n);
+        for line in 0..n {
+            first_row.push(rows.len());
+            let chars: Vec<char> = buf.line(line).chars().collect();
+            if chars.is_empty() {
+                rows.push((line, 0, 0));
+                continue;
+            }
+            let mut start = 0;
+            while start < chars.len() {
+                let mut end = (start + cols).min(chars.len());
+                if end < chars.len() {
+                    if let Some(p) = chars[start..end].iter().rposition(|c| c.is_whitespace()) {
+                        if p > 0 {
+                            end = start + p + 1;
+                        }
+                    }
+                }
+                rows.push((line, start, end));
+                start = end;
+            }
+        }
+        WrapMap {
+            doc: Some(doc),
+            revision: buf.revision(),
+            cols,
+            rows,
+            first_row,
+        }
+    }
+
+    /// Visual row holding column `col` of `line`.
+    pub fn row_of(&self, line: usize, col: usize) -> usize {
+        let first = self.first_row.get(line).copied().unwrap_or(0);
+        let last = self
+            .first_row
+            .get(line + 1)
+            .copied()
+            .unwrap_or(self.rows.len());
+        (first..last)
+            .rev()
+            .find(|&r| self.rows[r].1 <= col)
+            .unwrap_or(first)
+    }
+}
+
 pub struct Pane {
     /// Layout column; panes sharing a column stack top to bottom.
     pub col: usize,
@@ -135,6 +202,7 @@ pub struct Pane {
     pub hscroll: usize,
     /// Fraction of its column's height.
     pub h_frac: f32,
+    pub wrap: WrapMap,
 }
 
 impl Pane {
@@ -146,6 +214,7 @@ impl Pane {
             scroll: UniformListScrollHandle::new(),
             hscroll: 0,
             h_frac: 1.0,
+            wrap: WrapMap::default(),
         }
     }
 
@@ -206,6 +275,7 @@ pub enum PromptKind {
     Delete(PathBuf),
     NewBranch,
     ApiKey,
+    GitDiscard { path: String, untracked: bool },
     Quit,
 }
 
@@ -326,9 +396,11 @@ pub struct Cairn {
     pub term_visible: bool,
     pub term_h: f32,
     pub term_counter: usize,
+    pub term_sel: Option<terminal::Selection>,
     pub term_wake: async_channel::Sender<()>,
     pub git: GitState,
     pub agent: AgentState,
+    pub word_wrap: bool,
 }
 
 pub fn keybindings_path() -> PathBuf {
@@ -418,9 +490,11 @@ impl Cairn {
             term_visible: false,
             term_h: 240.0,
             term_counter: 0,
+            term_sel: None,
             term_wake,
             git: GitState::new(),
             agent: AgentState::new(agent_tx),
+            word_wrap: false,
         };
         cx.spawn(async move |this, cx| {
             while wake_rx.recv().await.is_ok() {
@@ -439,8 +513,10 @@ impl Cairn {
         })
         .detach();
         migrate_legacy_config();
+        app.load_agent();
         app.load_keymap();
         app.load_settings();
+        app.word_wrap = app.settings.word_wrap;
         app.start_disk_watcher(cx);
         app.refresh_git(cx);
         app
@@ -567,9 +643,7 @@ impl Cairn {
             doc.buffer.move_to(a, false);
             doc.buffer.move_to(b, true);
         }
-        self.panes[self.focused_pane]
-            .scroll
-            .scroll_to_item(line, ScrollStrategy::Center);
+        self.scroll_to(line, sc, ScrollStrategy::Center);
     }
 
     /// Split the focused pane: below it (`down`) or into a new column to its right.
@@ -771,13 +845,99 @@ impl Cairn {
         let Some(doc) = self.doc(id) else { return };
         let (line, col) = doc.buffer.cursor_line_col();
         let vis = self.vis_cols(self.focused_pane);
+        self.scroll_to(line, col, ScrollStrategy::Nearest);
+        let wrap = self.word_wrap;
         let pane = &mut self.panes[self.focused_pane];
-        pane.scroll.scroll_to_item(line, ScrollStrategy::Nearest);
-        if col < pane.hscroll {
+        if wrap {
+            pane.hscroll = 0;
+        } else if col < pane.hscroll {
             pane.hscroll = col.saturating_sub(4);
         } else if col + 2 >= pane.hscroll + vis {
             pane.hscroll = (col + 6).saturating_sub(vis);
         }
+    }
+
+    /// Build the soft-wrap rows for a pane (or clear them when wrap is off).
+    pub fn ensure_wrap(&mut self, pane: usize) {
+        if pane >= self.panes.len() {
+            return;
+        }
+        let doc_id = self.panes[pane].active_doc();
+        let cols = self.vis_cols(pane);
+        let wanted = match (
+            self.word_wrap,
+            doc_id.and_then(|d| self.doc(d).map(|doc| (d, doc))),
+        ) {
+            (true, Some((d, doc))) if doc.buffer.line_count() <= 200_000 => {
+                let w = &self.panes[pane].wrap;
+                if w.doc == Some(d)
+                    && w.revision == doc.buffer.revision()
+                    && w.cols == cols.max(4)
+                    && !w.rows.is_empty()
+                {
+                    return;
+                }
+                Some(WrapMap::build(&doc.buffer, d, cols))
+            }
+            _ => None,
+        };
+        self.panes[pane].wrap = wanted.unwrap_or_default();
+    }
+
+    /// True when the pane is currently laid out with soft wrap.
+    pub fn wrapping(&self, pane: usize) -> bool {
+        self.word_wrap
+            && self.panes.get(pane).is_some_and(|p| {
+                !p.wrap.rows.is_empty() && p.wrap.doc.is_some() && p.wrap.doc == p.active_doc()
+            })
+    }
+
+    /// Scroll the focused pane so `line` (at column `col`) is visible.
+    pub fn scroll_to(&mut self, line: usize, col: usize, strategy: ScrollStrategy) {
+        let pane = self.focused_pane;
+        self.ensure_wrap(pane);
+        let row = if self.wrapping(pane) {
+            self.panes[pane].wrap.row_of(line, col)
+        } else {
+            line
+        };
+        self.panes[pane].scroll.scroll_to_item(row, strategy);
+    }
+
+    /// Move the cursor one visual row up or down (soft-wrap aware). Returns false if not wrapping.
+    fn move_visual(&mut self, down: bool, extend: bool) -> bool {
+        let pane = self.focused_pane;
+        if !self.wrapping(pane) {
+            return false;
+        }
+        let Some(id) = self.active_doc_id() else {
+            return false;
+        };
+        let (line, col) = match self.doc(id) {
+            Some(d) => d.buffer.cursor_line_col(),
+            None => return false,
+        };
+        let map = &self.panes[pane].wrap;
+        let row = map.row_of(line, col);
+        let (_, start, _) = map.rows[row];
+        let target = if down { row + 1 } else { row.wrapping_sub(1) };
+        let Some(&(tl, ts, te)) = map.rows.get(target) else {
+            // Top or bottom of the document: behave like the logical move.
+            if let Some(d) = self.doc_mut(id) {
+                if down {
+                    d.buffer.move_down(extend)
+                } else {
+                    d.buffer.move_up(extend)
+                }
+            }
+            return true;
+        };
+        let want = ts + (col - start).min(te.saturating_sub(ts));
+        if let Some(d) = self.doc_mut(id) {
+            let off = d.buffer.line_col_to_offset(tl, want);
+            d.buffer.move_to(off, extend);
+        }
+        true
     }
 
     // ---- commands ---------------------------------------------------------
@@ -906,6 +1066,17 @@ impl Cairn {
             Command::GitNewBranch => {
                 self.open_prompt(PromptKind::NewBranch, "New branch name".into(), "");
             }
+            Command::ToggleWordWrap => {
+                self.word_wrap = !self.word_wrap;
+                for p in &mut self.panes {
+                    p.hscroll = 0;
+                }
+                self.say(if self.word_wrap {
+                    "Word wrap on"
+                } else {
+                    "Word wrap off"
+                });
+            }
             Command::ShowAgent => self.show_agent(),
             Command::AgentSetKey => self.agent_set_key_prompt(),
             Command::AgentClearKey => self.agent_clear_key(),
@@ -987,7 +1158,7 @@ impl Cairn {
             _ => {}
         }
         if changed {
-            self.after_edit(target);
+            self.after_edit(target, cx);
         }
     }
 
@@ -1008,13 +1179,11 @@ impl Cairn {
         }
     }
 
-    pub(super) fn after_edit(&mut self, target: Focus) {
+    pub(super) fn after_edit(&mut self, target: Focus, cx: &mut Context<Self>) {
         match target {
             Focus::Editor => {
                 if let Some(id) = self.active_doc_id() {
-                    if let Some(d) = self.doc_mut(id) {
-                        d.rehighlight();
-                    }
+                    self.rehighlight_doc(id, cx);
                 }
                 if self.find.open {
                     self.refind(false);
@@ -1353,9 +1522,7 @@ impl Cairn {
             d.buffer.move_to(b, true);
         }
         self.find.current = Some(idx);
-        self.panes[self.focused_pane]
-            .scroll
-            .scroll_to_item(m.line, ScrollStrategy::Center);
+        self.scroll_to(m.line, m.start_col, ScrollStrategy::Center);
     }
 
     pub fn find_step(&mut self, forward: bool) {
@@ -1553,6 +1720,14 @@ impl Cairn {
         if target == Focus::Editor && self.active_doc_id().is_none() {
             return;
         }
+        if target == Focus::Editor
+            && !ctrl
+            && matches!(key, "up" | "down")
+            && self.move_visual(key == "down", k.modifiers.shift)
+        {
+            self.reveal_cursor();
+            return cx.notify();
+        }
         let unit = self.settings.indent_unit();
         let Some(buf) = self.focused_buffer() else {
             return;
@@ -1566,7 +1741,7 @@ impl Cairn {
         match result {
             Edit::Ignored => return,
             Edit::Moved => {}
-            Edit::Edited => self.after_edit(target),
+            Edit::Edited => self.after_edit(target, cx),
         }
         if target == Focus::Editor {
             self.reveal_cursor();
@@ -1576,19 +1751,31 @@ impl Cairn {
 
     // ---- mouse ----------------------------------------------------------------
 
-    fn col_at(&self, pane: usize, doc: usize, line: usize, x: Pixels) -> usize {
+    /// Column under window-x `x`. `base` is the first column shown in the row (horizontal
+    /// scroll, or the start of a wrapped chunk); `limit` the last column the row can hold.
+    fn col_at(
+        &self,
+        doc: usize,
+        pane: usize,
+        line: usize,
+        base: usize,
+        limit: usize,
+        x: Pixels,
+    ) -> usize {
         let left = self.pane_left.get(pane).copied().unwrap_or(0.0);
-        let hscroll = self.panes.get(pane).map_or(0, |p| p.hscroll);
         let rel = (f32::from(x) - (left + GUTTER_W)) / self.char_w;
         let len = self.doc(doc).map_or(0, |d| d.buffer.line_len(line));
-        (rel.round().max(0.0) as usize + hscroll).min(len)
+        (rel.round().max(0.0) as usize + base).min(limit).min(len)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn on_line_down(
         &mut self,
         pane: usize,
         doc: usize,
         line: usize,
+        base: usize,
+        limit: usize,
         ev: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1602,7 +1789,7 @@ impl Cairn {
         }
         self.focus_target = Focus::Editor;
         window.focus(&self.focus, cx);
-        let col = self.col_at(pane, doc, line, ev.position.x);
+        let col = self.col_at(doc, pane, line, base, limit, ev.position.x);
         if let Some(d) = self.doc_mut(doc) {
             let off = d.buffer.line_col_to_offset(line, col);
             match ev.click_count {
@@ -1614,11 +1801,14 @@ impl Cairn {
         cx.notify();
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn on_line_drag(
         &mut self,
         pane: usize,
         doc: usize,
         line: usize,
+        base: usize,
+        limit: usize,
         ev: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) {
@@ -1628,7 +1818,7 @@ impl Cairn {
         {
             return;
         }
-        let col = self.col_at(pane, doc, line, ev.position.x);
+        let col = self.col_at(doc, pane, line, base, limit, ev.position.x);
         if let Some(d) = self.doc_mut(doc) {
             let off = d.buffer.line_col_to_offset(line, col);
             if off != d.buffer.cursor() {
@@ -1640,7 +1830,7 @@ impl Cairn {
 
     /// Horizontal wheel / trackpad scroll over a pane.
     pub fn on_hscroll(&mut self, pane: usize, dx_px: f32, cx: &mut Context<Self>) {
-        if dx_px == 0.0 || pane >= self.panes.len() {
+        if dx_px == 0.0 || pane >= self.panes.len() || self.word_wrap {
             return;
         }
         let cols = (-dx_px / self.char_w).round() as i64;
@@ -1650,5 +1840,70 @@ impl Cairn {
         let p = &mut self.panes[pane];
         p.hscroll = (p.hscroll as i64 + cols).clamp(0, 10_000) as usize;
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::*;
+
+    fn rows(text: &str, cols: usize) -> Vec<(usize, usize, usize)> {
+        WrapMap::build(&Buffer::from_text(text), 0, cols).rows
+    }
+
+    #[test]
+    fn short_and_empty_lines_are_one_row() {
+        assert_eq!(rows("abc\n\nxy", 10), vec![(0, 0, 3), (1, 0, 0), (2, 0, 2)]);
+    }
+
+    #[test]
+    fn long_lines_split_without_loss() {
+        // No whitespace: hard breaks every `cols` chars.
+        assert_eq!(
+            rows("abcdefghij", 4),
+            vec![(0, 0, 4), (0, 4, 8), (0, 8, 10)]
+        );
+    }
+
+    #[test]
+    fn breaks_after_whitespace_when_possible() {
+        // "hello world foo" at 8 cols: "hello " / "world " / "foo"
+        assert_eq!(
+            rows("hello world foo", 8),
+            vec![(0, 0, 6), (0, 6, 12), (0, 12, 15)]
+        );
+    }
+
+    #[test]
+    fn rows_cover_every_char_exactly_once() {
+        let text = "the quick brown fox jumps over the lazy dog\nsecond line here";
+        let map = WrapMap::build(&Buffer::from_text(text), 0, 9);
+        for line in 0..2 {
+            let len = Buffer::from_text(text).line_len(line);
+            let mut next = 0;
+            for &(l, s, e) in map.rows.iter().filter(|r| r.0 == line) {
+                assert_eq!(l, line);
+                assert_eq!(s, next);
+                assert!(e > s && e - s <= 9);
+                next = e;
+            }
+            assert_eq!(next, len);
+        }
+    }
+
+    #[test]
+    fn row_of_finds_the_chunk() {
+        let map = WrapMap::build(&Buffer::from_text("abcdefghij\nxy"), 0, 4);
+        assert_eq!(map.first_row, vec![0, 3]);
+        assert_eq!(map.row_of(0, 0), 0);
+        assert_eq!(map.row_of(0, 3), 0);
+        assert_eq!(map.row_of(0, 4), 1);
+        assert_eq!(map.row_of(0, 10), 2); // end of line stays on the last chunk
+        assert_eq!(map.row_of(1, 1), 3);
+    }
+
+    #[test]
+    fn unicode_counts_chars_not_bytes() {
+        assert_eq!(rows("héllo wörld", 6), vec![(0, 0, 6), (0, 6, 11)]);
     }
 }

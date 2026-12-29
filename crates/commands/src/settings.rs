@@ -17,6 +17,8 @@ pub struct Settings {
     pub insert_spaces: bool,
     /// Program for new terminals (default: PowerShell).
     pub terminal_shell: Option<String>,
+    /// Soft-wrap long lines at the pane width.
+    pub word_wrap: bool,
     /// Claude model for the agent.
     pub agent_model: String,
     /// `low` | `medium` | `high` | `xhigh` | `max`.
@@ -33,6 +35,7 @@ impl Default for Settings {
             tab_size: 4,
             insert_spaces: true,
             terminal_shell: None,
+            word_wrap: false,
             agent_model: DEFAULT_AGENT_MODEL.to_string(),
             agent_effort: "high".to_string(),
             agent_base_url: None,
@@ -47,6 +50,7 @@ struct SettingsFile {
     tab_size: Option<usize>,
     insert_spaces: Option<bool>,
     terminal_shell: Option<String>,
+    word_wrap: Option<bool>,
     agent_model: Option<String>,
     agent_effort: Option<String>,
     agent_base_url: Option<String>,
@@ -96,6 +100,7 @@ impl Settings {
                 warnings.push(format!("agent_effort {e:?} must be one of {EFFORTS:?}"));
             }
         }
+        s.word_wrap = f.word_wrap.unwrap_or(false);
         s.agent_base_url = f.agent_base_url.filter(|v| !v.trim().is_empty());
         Ok((s, warnings))
     }
@@ -121,6 +126,7 @@ font_size = 14
 font_family = \"Consolas\"   # the editor assumes a monospace font
 tab_size = 4
 insert_spaces = true
+word_wrap = false
 # terminal_shell = \"pwsh.exe\"   # program new terminals run (default: PowerShell)
 # agent_model = \"claude-opus-5-5\"
 # agent_effort = \"high\"        # low, medium, high, xhigh or max

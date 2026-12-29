@@ -189,6 +189,72 @@ impl Cairn {
         }
     }
 
+    /// Screen cell under a window position (clamped to the grid).
+    fn term_cell_at(&self, x: f32, y: f32) -> (usize, usize) {
+        let line_h = self.settings.line_height();
+        let top = self.layout.viewport_h - STATUS_H - self.term_h + TERM_TAB_H + 2.0;
+        let (cols, rows) = self
+            .terminals
+            .get(self.term_active)
+            .map_or((1, 1), |t| t.term.size());
+        let col = ((x - 6.0) / self.char_w).floor().max(0.0) as usize;
+        let row = ((y - top) / line_h).floor().max(0.0) as usize;
+        (
+            row.min(rows.saturating_sub(1)),
+            col.min(cols.saturating_sub(1)),
+        )
+    }
+
+    pub fn term_mouse_down(&mut self, x: f32, y: f32) {
+        let cell = self.term_cell_at(x, y);
+        self.term_sel = Some(terminal::Selection {
+            start: cell,
+            end: cell,
+        });
+    }
+
+    pub fn term_mouse_drag(&mut self, x: f32, y: f32) {
+        let cell = self.term_cell_at(x, y);
+        if let Some(sel) = self.term_sel.as_mut() {
+            sel.end = cell;
+        }
+    }
+
+    /// A click without a drag is not a selection.
+    pub fn term_mouse_up(&mut self) {
+        if self.term_sel.is_some_and(|s| s.start == s.end) {
+            self.term_sel = None;
+        }
+    }
+
+    /// Copy the selection to the clipboard. Returns false if nothing was selected.
+    pub fn term_copy(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(sel) = self.term_sel else {
+            return false;
+        };
+        let Some(t) = self.terminals.get(self.term_active) else {
+            return false;
+        };
+        let text = t.term.selected_text(sel);
+        if text.is_empty() {
+            return false;
+        }
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        self.say("Copied");
+        true
+    }
+
+    /// Right click: copy the selection if there is one, otherwise paste.
+    pub fn term_right_click(&mut self, cx: &mut Context<Self>) {
+        if self.term_copy(cx) {
+            self.term_sel = None;
+        } else if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+            if let Some(t) = self.terminals.get(self.term_active) {
+                t.term.paste(&text);
+            }
+        }
+    }
+
     /// Handle a key while the terminal has focus. Always consumes the key.
     pub fn terminal_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
@@ -214,7 +280,14 @@ impl Cairn {
                 return self.run_command(cmd, window, cx);
             }
         }
-        // Paste: Ctrl+V and Ctrl+Shift+V. (Ctrl+C always goes to the shell as interrupt.)
+        // Copy: Ctrl+Shift+C, or Ctrl+C while text is selected (otherwise Ctrl+C interrupts).
+        if ctrl && k.key == "c" && (k.modifiers.shift || self.term_sel.is_some()) {
+            if self.term_copy(cx) {
+                self.term_sel = None;
+            }
+            return;
+        }
+        // Paste: Ctrl+V and Ctrl+Shift+V.
         if ctrl && k.key == "v" {
             if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                 if let Some(t) = self.terminals.get(self.term_active) {
@@ -233,6 +306,7 @@ impl Cairn {
                 t.term.app_cursor(),
             );
             if let Some(b) = bytes {
+                self.term_sel = None;
                 // Typing snaps the view back to the prompt.
                 t.term.scroll_to_bottom();
                 t.term.write(b);
