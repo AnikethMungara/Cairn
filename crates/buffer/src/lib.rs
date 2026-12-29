@@ -23,6 +23,7 @@ pub struct Buffer {
     redo: Vec<Edit>,
     /// Undo-stack depth at the last `mark_saved`, if that state is still reachable.
     saved_at: Option<usize>,
+    readonly: bool,
 }
 
 fn is_word(c: char) -> bool {
@@ -170,6 +171,15 @@ impl Buffer {
         self.redo.clear();
     }
 
+    /// Read-only buffers ignore every edit (used for diff views).
+    pub fn set_readonly(&mut self, readonly: bool) {
+        self.readonly = readonly;
+    }
+
+    pub fn is_readonly(&self) -> bool {
+        self.readonly
+    }
+
     /// Record the current state as the on-disk state.
     pub fn mark_saved(&mut self) {
         self.saved_at = Some(self.undo.len());
@@ -182,6 +192,9 @@ impl Buffer {
 
     /// Replace `range` with `text`, leaving the cursor after the inserted text.
     fn replace(&mut self, range: Range<usize>, text: &str) {
+        if self.readonly {
+            return;
+        }
         let removed = self.rope.slice(range.clone()).to_string();
         let cursor_before = self.cursor;
         self.record(Edit {
@@ -415,6 +428,23 @@ mod tests {
         b.undo();
         assert!(b.is_modified());
         assert!(!Buffer::new().is_modified());
+    }
+
+    #[test]
+    fn readonly_buffer_ignores_edits() {
+        let mut b = Buffer::from_text("abc");
+        b.set_readonly(true);
+        b.set_cursor(3);
+        b.insert("x");
+        b.backspace();
+        b.replace_all_text("zzz");
+        assert_eq!(b.text(), "abc");
+        assert!(!b.is_modified());
+        b.move_left(false);
+        assert_eq!(b.cursor(), 2); // movement still works
+        b.set_readonly(false);
+        b.insert("x");
+        assert_eq!(b.text(), "abxc");
     }
 
     #[test]

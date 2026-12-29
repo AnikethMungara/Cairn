@@ -12,7 +12,6 @@ use crate::app::*;
 use crate::ui::*;
 
 const TAB_H: f32 = 32.0;
-const STATUS_H: f32 = 22.0;
 const RESULT_ROW_H: f32 = 20.0;
 
 struct TreeRow {
@@ -81,7 +80,7 @@ fn rel(root: &Path, p: &Path) -> String {
         .replace('\\', "/")
 }
 
-fn small_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn small_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .px(px(6.0))
@@ -96,7 +95,11 @@ fn small_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::D
         .child(label)
 }
 
-fn toggle_button(id: &'static str, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn toggle_button(
+    id: &'static str,
+    label: &'static str,
+    on: bool,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .px(px(5.0))
@@ -1044,7 +1047,12 @@ impl Render for Sharedboard {
         let cols = self.columns();
         let vp = window.viewport_size();
         let total_w = f32::from(vp.width);
-        let total_h = f32::from(vp.height) - STATUS_H;
+        let term_total = if self.term_visible && !self.terminals.is_empty() {
+            self.term_h + DIVIDER
+        } else {
+            0.0
+        };
+        let total_h = f32::from(vp.height) - STATUS_H - term_total;
         let side_total = if self.sidebar_visible {
             self.sidebar_w + DIVIDER
         } else {
@@ -1055,6 +1063,7 @@ impl Render for Sharedboard {
         self.pane_left = vec![side_total; n];
         let mut layout = Layout {
             total_w,
+            viewport_h: f32::from(vp.height),
             avail_w,
             avail_h: total_h,
             col_left: Vec::new(),
@@ -1076,6 +1085,8 @@ impl Render for Sharedboard {
             self.refind(false);
         }
         self.schedule_status_expiry(cx);
+        self.sync_terminal_size();
+        let terminal_dock = self.render_terminal_dock(cx);
 
         let sidebar = self.sidebar_visible.then(|| {
             div()
@@ -1087,6 +1098,7 @@ impl Render for Sharedboard {
                 .child(match self.sidebar {
                     SidebarKind::Explorer => self.render_explorer(cx),
                     SidebarKind::Search => self.render_search(cx),
+                    SidebarKind::Git => self.render_git(cx),
                 })
         });
         let sidebar_divider = self.sidebar_visible.then(|| {
@@ -1218,6 +1230,7 @@ impl Render for Sharedboard {
                     .children(sidebar_divider)
                     .children(columns),
             )
+            .children(terminal_dock)
             .child(
                 div()
                     .h(px(STATUS_H))

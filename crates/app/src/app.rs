@@ -16,7 +16,9 @@ use workspace::{Match, SearchOptions, TextMatch};
 
 use crate::input::{edit_key, Edit};
 
+pub mod dock;
 mod ext;
+pub use dock::{GitState, TermTab};
 pub use ext::{build_rows, mtime_of};
 
 pub const SKIP_DIRS: &[&str] = &[
@@ -28,6 +30,7 @@ pub const SKIP_DIRS: &[&str] = &[
     "__pycache__",
 ];
 pub const DIVIDER: f32 = 4.0;
+pub const STATUS_H: f32 = 22.0;
 pub const GUTTER_W: f32 = 48.0;
 pub const MAX_PANES: usize = 6;
 pub const PALETTE_ROWS: usize = 12;
@@ -45,7 +48,11 @@ pub const KEYBINDINGS_TEMPLATE: &str = "\
 # Command ids: save, close_tab, next_tab, prev_tab, split_right, split_down,
 # close_split, focus_next_pane, toggle_sidebar, show_explorer, show_search,
 # command_palette, quick_open, undo, redo, select_all, copy, cut, paste, find,
-# find_next, find_prev, move_tab_left, move_tab_right, open_keybindings,
+# find_next, find_prev, replace, move_tab_left, move_tab_right, new_file, save_as,
+# open_folder, reload_from_disk, explorer_new_file, explorer_new_folder,
+# explorer_rename, explorer_delete, toggle_terminal, new_terminal, close_terminal,
+# show_git, git_refresh, git_commit, git_stage_all, git_unstage_all, git_push,
+# git_pull, git_checkout, git_new_branch, open_keybindings, open_settings,
 # reload_keybindings
 
 [keybindings]
@@ -66,6 +73,10 @@ pub struct Doc {
     pub overwrite_ok: bool,
     /// 1-based number for untitled docs (0 for files with a path).
     pub untitled: usize,
+    /// Tab title for virtual documents (diffs).
+    pub label: Option<String>,
+    /// Spans are set explicitly (diffs); never re-highlight.
+    pub fixed_spans: bool,
 }
 
 /// Files above this size are not syntax-highlighted (parsing is not incremental).
@@ -83,10 +94,15 @@ impl Doc {
             conflict: false,
             overwrite_ok: false,
             untitled,
+            label: None,
+            fixed_spans: false,
         }
     }
 
     pub fn rehighlight(&mut self) {
+        if self.fixed_spans {
+            return;
+        }
         self.spans = match self.lang {
             Some(l) if self.buffer.len_chars() <= HIGHLIGHT_MAX_BYTES => {
                 syntax::highlight(l, &self.buffer.text())
@@ -96,6 +112,9 @@ impl Doc {
     }
 
     pub fn title(&self) -> String {
+        if let Some(l) = &self.label {
+            return l.clone();
+        }
         match self.path.as_ref().and_then(|p| p.file_name()) {
             Some(n) => n.to_string_lossy().to_string(),
             None => format!("untitled-{}", self.untitled.max(1)),
@@ -141,18 +160,22 @@ pub enum Focus {
     Palette,
     Find,
     FindReplace,
+    Terminal,
+    GitMessage,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SidebarKind {
     Explorer,
     Search,
+    Git,
 }
 
 #[derive(Clone, Debug)]
 pub enum PaletteAction {
     Command(Command),
     File(String),
+    Branch(String),
 }
 
 #[derive(Clone, Debug)]
@@ -166,6 +189,7 @@ pub struct PaletteEntry {
 pub enum PaletteKind {
     Commands,
     Files,
+    Branches,
     /// Text or confirmation prompt (see `Palette::prompt`).
     Prompt,
 }
@@ -176,6 +200,7 @@ pub enum PromptKind {
     NewFolder(PathBuf),
     Rename(PathBuf),
     Delete(PathBuf),
+    NewBranch,
     Quit,
 }
 
@@ -192,12 +217,15 @@ pub enum DragKind {
     Col(usize),
     /// Divider between rows j and j+1 of a column.
     Row(usize, usize),
+    /// The border above the terminal dock.
+    Terminal,
 }
 
 /// Geometry computed during render, used for mouse hit-testing and dragging.
 #[derive(Default, Clone)]
 pub struct Layout {
     pub total_w: f32,
+    pub viewport_h: f32,
     pub avail_w: f32,
     pub avail_h: f32,
     pub col_left: Vec<f32>,
@@ -288,6 +316,13 @@ pub struct Sharedboard {
     pub layout: Layout,
     pub allow_close: bool,
     pub last_title: String,
+    pub terminals: Vec<TermTab>,
+    pub term_active: usize,
+    pub term_visible: bool,
+    pub term_h: f32,
+    pub term_counter: usize,
+    pub term_wake: async_channel::Sender<()>,
+    pub git: GitState,
 }
 
 pub fn keybindings_path() -> PathBuf {
@@ -302,6 +337,7 @@ impl Sharedboard {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut expanded = HashSet::new();
         expanded.insert(root.clone());
+        let (term_wake, wake_rx) = async_channel::bounded::<()>(1);
         let mut app = Self {
             root,
             expanded,
@@ -355,10 +391,26 @@ impl Sharedboard {
             layout: Layout::default(),
             allow_close: false,
             last_title: String::new(),
+            terminals: Vec::new(),
+            term_active: 0,
+            term_visible: false,
+            term_h: 240.0,
+            term_counter: 0,
+            term_wake,
+            git: GitState::new(),
         };
+        cx.spawn(async move |this, cx| {
+            while wake_rx.recv().await.is_ok() {
+                if this.update(cx, |t, cx| t.on_terminal_wakeup(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         app.load_keymap();
         app.load_settings();
         app.start_disk_watcher(cx);
+        app.refresh_git(cx);
         app
     }
 
@@ -631,6 +683,10 @@ impl Sharedboard {
 
     pub fn save_doc(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.doc_mut(id) else { return };
+        if doc.buffer.is_readonly() {
+            self.say("This view is read-only");
+            return;
+        }
         let Some(path) = doc.path.clone() else {
             self.save_as(id, cx);
             return;
@@ -655,6 +711,9 @@ impl Sharedboard {
                 doc.overwrite_ok = false;
                 doc.mtime = mtime_of(&path);
                 self.say(format!("Saved {}", path.display()));
+                if self.sidebar_visible && self.sidebar == SidebarKind::Git {
+                    self.refresh_git(cx);
+                }
                 if path == self.keybindings_path {
                     self.load_keymap();
                     if self.status.starts_with("Saved") {
@@ -793,6 +852,28 @@ impl Sharedboard {
             | Command::Copy
             | Command::Cut
             | Command::Paste => self.edit_command(cmd, cx),
+            Command::ToggleTerminal => self.toggle_terminal(),
+            Command::NewTerminal => self.new_terminal(),
+            Command::CloseTerminal => self.close_terminal(self.term_active),
+            Command::ShowGit => {
+                self.sidebar = SidebarKind::Git;
+                self.sidebar_visible = true;
+                self.refresh_git(cx);
+            }
+            Command::GitRefresh => self.refresh_git(cx),
+            Command::GitCommit => self.git_commit(cx),
+            Command::GitStageAll => self.git_op("Stage all", false, cx, |r| {
+                r.stage_all().map(|_| String::new())
+            }),
+            Command::GitUnstageAll => self.git_op("Unstage all", false, cx, |r| {
+                r.unstage_all().map(|_| String::new())
+            }),
+            Command::GitPush => self.git_op("Push", false, cx, |r| r.push()),
+            Command::GitPull => self.git_op("Pull", false, cx, |r| r.pull()),
+            Command::GitCheckout => self.open_branch_palette(cx),
+            Command::GitNewBranch => {
+                self.open_prompt(PromptKind::NewBranch, "New branch name".into(), "");
+            }
             Command::OpenKeybindings => {
                 let p = self.keybindings_path.clone();
                 self.open_config_file(p, KEYBINDINGS_TEMPLATE, window);
@@ -808,6 +889,25 @@ impl Sharedboard {
             }
         }
         self.reveal_cursor();
+        cx.notify();
+    }
+
+    /// Run a command from a click handler (no window needed for these).
+    pub fn run_command_by_id(&mut self, cmd: Command, cx: &mut Context<Self>) {
+        match cmd {
+            Command::GitUnstageAll => self.git_op("Unstage all", false, cx, |r| {
+                r.unstage_all().map(|_| String::new())
+            }),
+            Command::GitStageAll => self.git_op("Stage all", false, cx, |r| {
+                r.stage_all().map(|_| String::new())
+            }),
+            Command::GitPush => self.git_op("Push", false, cx, |r| r.push()),
+            Command::GitPull => self.git_op("Pull", false, cx, |r| r.pull()),
+            Command::GitNewBranch => {
+                self.open_prompt(PromptKind::NewBranch, "New branch name".into(), "");
+            }
+            _ => {}
+        }
         cx.notify();
     }
 
@@ -864,6 +964,8 @@ impl Sharedboard {
             Focus::Palette => self.palette.as_mut().map(|p| &mut p.input),
             Focus::Find => Some(&mut self.find.input),
             Focus::FindReplace => Some(&mut self.find.replace),
+            Focus::GitMessage => Some(&mut self.git.message),
+            Focus::Terminal => None,
         }
     }
 
@@ -882,7 +984,7 @@ impl Sharedboard {
             Focus::SearchQuery | Focus::SearchReplace => self.search.armed = false,
             Focus::Palette => self.refilter_palette(),
             Focus::Find => self.refind(true),
-            Focus::FindReplace => {}
+            Focus::FindReplace | Focus::GitMessage | Focus::Terminal => {}
         }
     }
 
@@ -947,6 +1049,18 @@ impl Sharedboard {
                     action: PaletteAction::File(f.clone()),
                 })
                 .collect(),
+            PaletteKind::Branches => workspace::fuzzy_filter(&q, &p.files, 200)
+                .into_iter()
+                .map(|b| PaletteEntry {
+                    label: b.clone(),
+                    hint: if *b == p.title {
+                        "current".into()
+                    } else {
+                        String::new()
+                    },
+                    action: PaletteAction::Branch(b.clone()),
+                })
+                .collect(),
             PaletteKind::Prompt => Vec::new(),
         };
     }
@@ -967,6 +1081,7 @@ impl Sharedboard {
                 let path = self.root.join(f);
                 self.open_path(path, window);
             }
+            PaletteAction::Branch(b) => self.git_checkout(b, cx),
         }
         cx.notify();
     }
@@ -1228,6 +1343,26 @@ impl Sharedboard {
         let k = &ev.keystroke;
         let key = k.key.as_str();
         let ctrl = k.modifiers.control || k.modifiers.platform;
+
+        // The terminal gets every key except a few app shortcuts.
+        if self.focus_target == Focus::Terminal {
+            return self.terminal_key(ev, window, cx);
+        }
+
+        // Commit message box.
+        if self.focus_target == Focus::GitMessage {
+            match key {
+                "enter" => {
+                    self.git_commit(cx);
+                    return cx.notify();
+                }
+                "escape" => {
+                    self.focus_target = Focus::Editor;
+                    return cx.notify();
+                }
+                _ => {}
+            }
+        }
 
         // Right-click menu: any key dismisses it.
         if self.context_menu.take().is_some() && key == "escape" {

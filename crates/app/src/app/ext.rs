@@ -192,6 +192,9 @@ impl Sharedboard {
             }
             changed = true;
         }
+        if self.sidebar_visible && self.sidebar == SidebarKind::Git {
+            self.refresh_git(cx);
+        }
         if changed {
             cx.notify();
         }
@@ -225,6 +228,7 @@ impl Sharedboard {
             };
             let _ = this.update(cx, |this, cx| {
                 this.set_root(path);
+                this.refresh_git(cx);
                 cx.notify();
             });
         })
@@ -252,6 +256,7 @@ impl Sharedboard {
         self.search.searched = None;
         self.search.message.clear();
         self.sidebar = SidebarKind::Explorer;
+        self.git = GitState::new();
         self.say(format!("Opened folder {}", path.display()));
         self.root = path;
     }
@@ -372,6 +377,16 @@ impl Sharedboard {
         };
         let Some(kind) = p.prompt.clone() else { return };
         let text = p.input.line(0);
+        if matches!(kind, PromptKind::NewBranch) {
+            let name = text.trim().to_string();
+            if name.is_empty() || name.contains(char::is_whitespace) {
+                self.say("Branch names can't be empty or contain spaces");
+            } else {
+                self.close_palette();
+                self.git_create_branch(name, cx);
+            }
+            return cx.notify();
+        }
         match self.run_prompt(kind, &text, window) {
             Ok(()) => {
                 if self.palette.as_ref().is_some_and(|p| p.prompt.is_some()) {
@@ -443,6 +458,7 @@ impl Sharedboard {
                     self.rel_display(&path)
                 ));
             }
+            PromptKind::NewBranch => {}
             PromptKind::Quit => {
                 self.allow_close = true;
                 window.remove_window();
@@ -640,6 +656,10 @@ impl Sharedboard {
         match drag {
             DragKind::Sidebar => {
                 self.sidebar_w = x.clamp(140.0, (self.layout.total_w * 0.6).max(200.0));
+            }
+            DragKind::Terminal => {
+                let max = (self.layout.viewport_h * 0.8).max(120.0);
+                self.term_h = (self.layout.viewport_h - STATUS_H - y).clamp(100.0, max);
             }
             DragKind::Col(i) => {
                 if i + 1 < self.col_fracs.len() && self.layout.avail_w > 0.0 {

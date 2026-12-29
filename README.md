@@ -1,6 +1,6 @@
 # Sharedboard
 
-A native Windows code editor written entirely in Rust, built on [GPUI](https://gpui.rs) (the UI framework behind Zed). Early-stage: the editor, workspace and search features work; the terminal, git, AI agent and collaboration are planned (see [plan.md](plan.md)).
+A native Windows code editor written entirely in Rust, built on [GPUI](https://gpui.rs) (the UI framework behind Zed). Early-stage: the editor, workspace, search, integrated terminal and git panel work; the AI agent and collaboration are planned (see [plan.md](plan.md)).
 
 ## Build and run
 
@@ -17,6 +17,7 @@ With no argument it opens the current directory. Passing a file opens it inside 
 - **Editor:** rope-backed buffer, undo/redo, selection (keyboard, mouse, double/triple click), clipboard, word movement, auto-indent, horizontal scroll, tree-sitter highlighting (Rust, Python, JavaScript, TypeScript, JSON, TOML).
 - **Workspace:** file explorer with new/rename/delete (to the Recycle Bin) and a right-click menu, tabs (drag to reorder or move between panes), split panes in rows and columns with draggable dividers, open folder, new untitled file, Save As.
 - **Search:** fuzzy go-to-file (Ctrl+P), command palette (Ctrl+Shift+P), find in file with replace (Ctrl+F / Ctrl+H), project-wide search and replace on a background thread.
+- **Terminal and git:** a docked ConPTY terminal with tabs (Ctrl+`), and a source-control panel (Ctrl+Shift+G) with stage/unstage, commit, push, pull, branches and diffs.
 - **Safety:** unsaved-change prompts when closing a tab or the window, files changed on disk are reloaded (or flagged if you have unsaved edits), BOM preserved on save.
 
 ## Keybindings
@@ -48,6 +49,8 @@ insert_spaces = true
 | `crates/syntax` | tree-sitter highlighting |
 | `crates/workspace` | file listing, fuzzy matching, project and in-file search/replace |
 | `crates/commands` | commands, keymap, settings |
+| `crates/terminal` | ConPTY shell + VT emulator (`alacritty_terminal`) |
+| `crates/git` | git operations through the `git` CLI |
 | `crates/app` | the GPUI application |
 
 ## Testing
@@ -61,4 +64,4 @@ cargo clippy --workspace --all-targets
 
 ## Known limitations
 
-No word wrap, no multi-cursor, syntax highlighting reparses the whole file on each edit (skipped above 2 MB), the editor assumes a monospace font, and there is no installer or app icon yet.
+No word wrap, no multi-cursor, no text selection in the terminal, syntax highlighting reparses the whole file on each edit (skipped above 2 MB), the editor assumes a monospace font, and there is no installer or app icon yet.

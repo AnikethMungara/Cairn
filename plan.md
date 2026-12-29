@@ -100,9 +100,11 @@ Each milestone ends in something runnable and verified.
 - Known gaps: no word wrap, no multi-cursor, whole-file reparse per edit (highlighting is skipped above 2 MB), monospace fonts only, no installer or app icon.
 - Verified by driving the real window afterwards: mouse-wheel horizontal scroll, the native Save As dialog, the quit prompt on window close, and dragging a row divider. `tools/ui-smoke.ps1` is written but has not been run end to end.
 
-### M3 — Terminal and git
-- Integrated terminal panel with multiple sessions.
-- Git panel: status, stage, commit, push, pull, branches, diff view.
+### M3 — Terminal and git (DONE)
+- **Terminal** (`terminal` crate): ConPTY shell via `alacritty_terminal` (VT emulation, 256/true color, scrollback, alt screen, bracketed paste), a docked panel with tabs (Ctrl+` toggles, "Terminal: New/Kill Terminal"), draggable height, wheel scrollback, Ctrl+C reaches the shell, resize follows the panel, shells that exit close their tab. `terminal_shell` in `settings.toml` picks the program (default PowerShell).
+- **Git** (`git` crate, wraps the `git` CLI so your credential helpers and hooks apply): source-control panel (Ctrl+Shift+G) with branch and ahead/behind, staged/changes/untracked lists, stage/unstage per file or all, commit, push, pull (fast-forward only), branch checkout and create, and a colored read-only diff tab per file. All git work runs off the UI thread.
+- Verified by driving the real window: terminal commands and output, Ctrl+C, scrollback, exit; the git panel, a diff, stage + commit (checked with `git log`), branch create and the branch picker. Unit tests cover key encoding, a real ConPTY command round trip, and the whole git workflow against real temporary repositories.
+- Known gaps: no text selection or copy in the terminal (paste works), no split terminals, no discard-changes action, no merge-conflict UI, pull is fast-forward only, push/pull can't prompt for credentials (they fail with git's message instead).
 
 ### M4 — AI agent
 - Streaming chat panel using the Claude API.

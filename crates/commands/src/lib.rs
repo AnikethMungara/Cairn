@@ -44,7 +44,7 @@ commands! {
     SplitRight,      "split_right",       "View: Split Right",             ["ctrl-\\"];
     SplitDown,       "split_down",        "View: Split Down",              ["ctrl-alt-\\"];
     CloseSplit,      "close_split",       "View: Close Split",             ["ctrl-shift-\\"];
-    FocusNextPane,   "focus_next_pane",   "View: Focus Next Pane",         ["ctrl-`"];
+    FocusNextPane,   "focus_next_pane",   "View: Focus Next Pane",         ["ctrl-2"];
     ToggleSidebar,   "toggle_sidebar",    "View: Toggle Sidebar",          ["ctrl-b"];
     ShowExplorer,    "show_explorer",     "View: Show Explorer",           ["ctrl-shift-e"];
     ShowSearch,      "show_search",       "Search: Find in Project",       ["ctrl-shift-f"];
@@ -58,7 +58,7 @@ commands! {
     Paste,           "paste",             "Edit: Paste",                   ["ctrl-v"];
     Find,            "find",              "Edit: Find in File",            ["ctrl-f"];
     FindNext,        "find_next",         "Edit: Find Next",               ["f3", "ctrl-g"];
-    FindPrev,        "find_prev",         "Edit: Find Previous",           ["shift-f3", "ctrl-shift-g"];
+    FindPrev,        "find_prev",         "Edit: Find Previous",           ["shift-f3"];
     MoveTabLeft,     "move_tab_left",     "View: Move Tab Left",           ["ctrl-shift-pageup"];
     MoveTabRight,    "move_tab_right",    "View: Move Tab Right",          ["ctrl-shift-pagedown"];
     Replace,         "replace",           "Edit: Replace in File",         ["ctrl-h"];
@@ -71,6 +71,18 @@ commands! {
     ExplorerRename,  "explorer_rename",   "Explorer: Rename...",           ["f2"];
     ExplorerDelete,  "explorer_delete",   "Explorer: Delete (Recycle Bin)", [];
     OpenSettings,    "open_settings",     "Preferences: Open Settings",    [];
+    ToggleTerminal,  "toggle_terminal",   "Terminal: Toggle Terminal",     ["ctrl-`"];
+    NewTerminal,     "new_terminal",      "Terminal: New Terminal",        [];
+    CloseTerminal,   "close_terminal",    "Terminal: Kill Terminal",       [];
+    ShowGit,         "show_git",          "Git: Show Source Control",      ["ctrl-shift-g"];
+    GitRefresh,      "git_refresh",       "Git: Refresh",                  [];
+    GitCommit,       "git_commit",        "Git: Commit",                   [];
+    GitStageAll,     "git_stage_all",     "Git: Stage All Changes",        [];
+    GitUnstageAll,   "git_unstage_all",   "Git: Unstage All Changes",      [];
+    GitPush,         "git_push",          "Git: Push",                     [];
+    GitPull,         "git_pull",          "Git: Pull (fast-forward only)", [];
+    GitCheckout,     "git_checkout",      "Git: Checkout Branch...",       [];
+    GitNewBranch,    "git_new_branch",    "Git: Create Branch...",         [];
     OpenKeybindings, "open_keybindings",  "Preferences: Open Keybindings", [];
     ReloadKeybindings, "reload_keybindings", "Preferences: Reload Keybindings", [];
 }

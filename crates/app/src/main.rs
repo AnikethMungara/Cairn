@@ -2,6 +2,7 @@ mod app;
 mod input;
 mod ui;
 mod view;
+mod view_dock;
 
 use std::path::{Path, PathBuf};
 

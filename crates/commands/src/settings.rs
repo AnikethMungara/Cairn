@@ -13,6 +13,8 @@ pub struct Settings {
     pub tab_size: usize,
     /// Insert spaces (true) or a tab character (false) for the Tab key.
     pub insert_spaces: bool,
+    /// Program for new terminals (default: PowerShell).
+    pub terminal_shell: Option<String>,
 }
 
 impl Default for Settings {
@@ -22,6 +24,7 @@ impl Default for Settings {
             font_family: DEFAULT_FONT_FAMILY.to_string(),
             tab_size: 4,
             insert_spaces: true,
+            terminal_shell: None,
         }
     }
 }
@@ -32,6 +35,7 @@ struct SettingsFile {
     font_family: Option<String>,
     tab_size: Option<usize>,
     insert_spaces: Option<bool>,
+    terminal_shell: Option<String>,
 }
 
 impl Settings {
@@ -67,6 +71,7 @@ impl Settings {
         if let Some(v) = f.insert_spaces {
             s.insert_spaces = v;
         }
+        s.terminal_shell = f.terminal_shell.filter(|v| !v.trim().is_empty());
         Ok((s, warnings))
     }
 
@@ -91,6 +96,7 @@ font_size = 14
 font_family = \"Consolas\"   # the editor assumes a monospace font
 tab_size = 4
 insert_spaces = true
+# terminal_shell = \"pwsh.exe\"   # program new terminals run (default: PowerShell)
 ";
 
 #[cfg(test)]

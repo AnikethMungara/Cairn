@@ -1,0 +1,11 @@
+[package]
+name = "terminal"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+alacritty_terminal = "0.26"
+
+[dev-dependencies]
+tempfile = "3"

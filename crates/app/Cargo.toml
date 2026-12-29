@@ -5,10 +5,13 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+async-channel = "2"
 buffer = { version = "0.1.0", path = "../buffer" }
 commands = { version = "0.1.0", path = "../commands" }
+git = { version = "0.1.0", path = "../git" }
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
 syntax = { version = "0.1.0", path = "../syntax" }
+terminal = { version = "0.1.0", path = "../terminal" }
 trash = "5"
 workspace = { version = "0.1.0", path = "../workspace" }
