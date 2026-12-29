@@ -10,8 +10,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+/// Larger files can only be read by line range (they are streamed, never loaded whole).
 const MAX_READ_BYTES: u64 = 1024 * 1024;
 const DEFAULT_READ_LINES: usize = 2000;
+/// Most lines one `read_file` call returns.
+const MAX_RANGE_LINES: usize = 2000;
+/// Longer lines (minified code) are cut with a marker.
+const MAX_LINE_CHARS: usize = 2000;
 const MAX_LIST_ENTRIES: usize = 400;
 const MAX_OUTPUT_BYTES: usize = 20_000;
 const SKIP_DIRS: &[&str] = &[
@@ -39,6 +44,9 @@ pub enum Risk {
     Edit,
     /// Runs a program (not undoable).
     Command,
+    /// Touches a file that probably holds secrets (`.env`, keys, credentials). Reading it
+    /// would send its contents to the API, so this always needs approval.
+    Sensitive,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -65,10 +73,104 @@ impl ToolResult {
     }
 }
 
-pub fn risk(name: &str) -> Risk {
-    match name {
-        "write_file" | "edit_file" => Risk::Edit,
+/// True for files that commonly hold secrets: `.env` files, private keys, credential stores.
+/// Templates such as `.env.example` are not sensitive.
+pub fn is_sensitive_path(path: &str) -> bool {
+    let lower = path.to_lowercase().replace('\\', "/");
+    let parts: Vec<&str> = lower
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    let Some(name) = parts.last().copied() else {
+        return false;
+    };
+    if parts
+        .iter()
+        .any(|p| matches!(*p, ".ssh" | ".aws" | ".gnupg" | ".kube" | ".azure"))
+    {
+        return true;
+    }
+    if name == ".env" || name.ends_with(".env") {
+        return true;
+    }
+    if let Some(suffix) = name.strip_prefix(".env.") {
+        return !matches!(
+            suffix,
+            "example" | "sample" | "template" | "dist" | "defaults" | "schema"
+        );
+    }
+    if name.ends_with(".pub") {
+        return false; // public keys are fine
+    }
+    let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    if matches!(
+        ext,
+        "pem"
+            | "key"
+            | "pfx"
+            | "p12"
+            | "ppk"
+            | "jks"
+            | "keystore"
+            | "kdbx"
+            | "tfvars"
+            | "gpg"
+            | "pgp"
+    ) {
+        return true;
+    }
+    if name.starts_with("id_rsa")
+        || name.starts_with("id_dsa")
+        || name.starts_with("id_ecdsa")
+        || name.starts_with("id_ed25519")
+        || name.starts_with("terraform.tfstate")
+    {
+        return true;
+    }
+    if matches!(
+        name,
+        ".npmrc"
+            | ".pypirc"
+            | ".netrc"
+            | "_netrc"
+            | ".git-credentials"
+            | ".htpasswd"
+            | ".dockercfg"
+            | "credentials"
+            | "credentials.json"
+            | "token.json"
+            | "tokens.json"
+    ) {
+        return true;
+    }
+    [
+        "secret",
+        "credential",
+        "service-account",
+        "service_account",
+        "firebase-adminsdk",
+        "private_key",
+        "private-key",
+    ]
+    .iter()
+    .any(|w| name.contains(w))
+}
+
+/// How risky one tool call is, which decides whether the user must approve it.
+pub fn risk_of(root: &Path, call: &ToolCall) -> Risk {
+    let path = call.input["path"].as_str().unwrap_or("");
+    let sensitive = || {
+        // Check the path as written and as it resolves (`./.env`, `src/../.env`, symlinks).
+        is_sensitive_path(path)
+            || resolve(root, path)
+                .map(|p| is_sensitive_path(&rel_display(root, &p)))
+                .unwrap_or(false)
+    };
+    match call.name.as_str() {
         "run_command" => Risk::Command,
+        "read_file" if sensitive() => Risk::Sensitive,
+        "write_file" | "edit_file" if sensitive() => Risk::Sensitive,
+        "write_file" | "edit_file" => Risk::Edit,
         _ => Risk::ReadOnly,
     }
 }
@@ -170,7 +272,7 @@ pub fn system_prompt(root: &Path) -> String {
          - Make the smallest change that solves the problem. Prefer edit_file over rewriting a whole file with write_file.\n\
          - Before a batch of writes, say in a sentence or two what you will change and in which files.\n\
          - Run the project's tests or build with run_command after changing code, and fix what you broke.\n\
-         - You can only touch files inside the project folder. Never try to read or send secrets.\n\
+         - You can only touch files inside the project folder. Never try to read or send secrets. Files that look like they hold secrets (.env, keys, credentials) need the user's explicit approval even to read, and search skips them.\n\
          - The user approves writes and commands; if something is rejected, do not retry it unchanged - ask or choose another way.\n\
          - Keep replies short and concrete. Refer to files as relative paths.",
         root = root.display()
@@ -219,10 +321,19 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
 
 fn rel_display(root: &Path, p: &Path) -> String {
     let root_c = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    p.strip_prefix(&root_c)
-        .unwrap_or(p)
-        .to_string_lossy()
-        .replace('\\', "/")
+    let rel = p
+        .strip_prefix(&root_c)
+        .or_else(|_| p.strip_prefix(root))
+        .map(Path::to_path_buf)
+        .or_else(|_| {
+            // `p` may be spelled differently from `root` (long/short names, \?\ prefix).
+            p.canonicalize()
+                .ok()
+                .and_then(|pc| pc.strip_prefix(&root_c).map(Path::to_path_buf).ok())
+                .ok_or(())
+        })
+        .unwrap_or_else(|_| p.to_path_buf());
+    rel.to_string_lossy().replace('\\', "/")
 }
 
 fn in_git_dir(root: &Path, p: &Path) -> bool {
@@ -235,7 +346,7 @@ fn in_git_dir(root: &Path, p: &Path) -> bool {
 
 /// The file a write/edit call would touch (for checkpoint snapshots).
 pub fn target_path(root: &Path, call: &ToolCall) -> Option<PathBuf> {
-    if risk(&call.name) != Risk::Edit {
+    if !matches!(call.name.as_str(), "write_file" | "edit_file") {
         return None;
     }
     resolve(root, call.input["path"].as_str()?).ok()
@@ -294,9 +405,17 @@ pub fn validate(call: &ToolCall) -> Result<(), String> {
     }
 }
 
-pub fn execute(root: &Path, call: &ToolCall, cancel: &AtomicBool) -> ToolResult {
+/// Run a tool call. `approved` is true only once the user has approved a call that needed it;
+/// without it, sensitive files are refused here as a second line of defence.
+pub fn execute(root: &Path, call: &ToolCall, cancel: &AtomicBool, approved: bool) -> ToolResult {
     if let Err(e) = validate(call) {
         return ToolResult::err(e);
+    }
+    if !approved && risk_of(root, call) == Risk::Sensitive {
+        return ToolResult::err(format!(
+            "{} looks like it holds secrets, so it needs the user's approval first.",
+            call.input["path"].as_str().unwrap_or("this file")
+        ));
     }
     let i = &call.input;
     let text = |k: &str| i[k].as_str().unwrap_or("");
@@ -378,6 +497,7 @@ fn list_files(root: &Path, path: &str, depth: u64) -> ToolResult {
 }
 
 fn read_file(root: &Path, path: &str, start: Option<usize>, end: Option<usize>) -> ToolResult {
+    use std::io::{BufRead, BufReader};
     let p = match resolve(root, path) {
         Ok(p) => p,
         Err(e) => return ToolResult::err(e),
@@ -387,37 +507,92 @@ fn read_file(root: &Path, path: &str, start: Option<usize>, end: Option<usize>) 
         Ok(_) => return ToolResult::err(format!("{path:?} is a directory; use list_files")),
         Err(_) => return ToolResult::err(format!("{path:?} does not exist")),
     };
-    if meta.len() > MAX_READ_BYTES {
+    let big = meta.len() > MAX_READ_BYTES;
+    if big && start.is_none() && end.is_none() {
         return ToolResult::err(format!(
-            "{path:?} is {} KB; read a range with start_line/end_line or use search",
+            "{path:?} is {} KB; read a range with start_line/end_line (up to {MAX_RANGE_LINES} lines per call) or use search",
             meta.len() / 1024
         ));
     }
-    let bytes = match fs::read(&p) {
-        Ok(b) => b,
+    let first = start.unwrap_or(1).max(1);
+    let mut last = end.unwrap_or(first + DEFAULT_READ_LINES - 1);
+    if last < first {
+        return ToolResult::err("end_line must not be before start_line");
+    }
+    let mut capped = false;
+    if last - first + 1 > MAX_RANGE_LINES {
+        last = first + MAX_RANGE_LINES - 1;
+        capped = true;
+    }
+
+    // Stream the file line by line, so a range of a huge file never loads the rest.
+    let file = match fs::File::open(&p) {
+        Ok(f) => f,
         Err(e) => return ToolResult::err(e.to_string()),
     };
-    if bytes.contains(&0) {
-        return ToolResult::err(format!("{path:?} looks like a binary file"));
-    }
-    let text = String::from_utf8_lossy(&bytes);
-    let lines: Vec<&str> = text.lines().collect();
-    let first = start.unwrap_or(1).max(1);
-    let last = end
-        .unwrap_or(first + DEFAULT_READ_LINES - 1)
-        .min(lines.len());
-    if first > lines.len().max(1) {
-        return ToolResult::err(format!("{path:?} has only {} lines", lines.len()));
+    let mut reader = BufReader::new(file);
+    {
+        let head = match reader.fill_buf() {
+            Ok(h) => h,
+            Err(e) => return ToolResult::err(e.to_string()),
+        };
+        if head.iter().take(8192).any(|&b| b == 0) {
+            return ToolResult::err(format!("{path:?} looks like a binary file"));
+        }
     }
     let mut out = String::new();
-    for (n, l) in lines.iter().enumerate().take(last).skip(first - 1) {
-        out.push_str(&format!("{:>6}\t{}\n", n + 1, l));
+    let mut buf = Vec::new();
+    let mut line_no = 0usize;
+    let mut more = false;
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => return ToolResult::err(e.to_string()),
+        }
+        line_no += 1;
+        if line_no < first {
+            continue;
+        }
+        if line_no > last {
+            more = true;
+            break;
+        }
+        let text = String::from_utf8_lossy(&buf);
+        let text = text.trim_end_matches(['\n', '\r']);
+        if text.chars().count() > MAX_LINE_CHARS {
+            let cut: String = text.chars().take(MAX_LINE_CHARS).collect();
+            out.push_str(&format!("{:>6}\t{cut} ... [line truncated]\n", line_no));
+        } else {
+            out.push_str(&format!("{:>6}\t{text}\n", line_no));
+        }
     }
-    if last < lines.len() {
+    if line_no < first && !(line_no == 0 && first == 1) {
+        return ToolResult::err(format!("{path:?} has only {line_no} lines"));
+    }
+    if capped && more {
         out.push_str(&format!(
-            "... {} more lines (use start_line/end_line)\n",
-            lines.len() - last
+            "... range limited to {MAX_RANGE_LINES} lines per call; continue with start_line={}\n",
+            last + 1
         ));
+    } else if more {
+        if big {
+            out.push_str("... the file continues (use start_line/end_line to read further)\n");
+        } else {
+            // Small file: say how many lines remain.
+            let mut rest = 1usize;
+            loop {
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => rest += 1,
+                }
+            }
+            out.push_str(&format!(
+                "... {rest} more lines (use start_line/end_line)\n"
+            ));
+        }
     }
     if out.is_empty() {
         out.push_str("(empty file)");
@@ -431,10 +606,24 @@ fn search(root: &Path, query: &str, regex: bool, case_sensitive: bool) -> ToolRe
         regex,
         whole_word: false,
     };
-    match workspace::search(root, query, &opts, 100) {
+    // Matches in secret-bearing files are dropped: their text would otherwise reach the API.
+    let found = workspace::search(root, query, &opts, 400).map(|all| {
+        let total = all.len();
+        let kept: Vec<_> = all
+            .into_iter()
+            .filter(|m| !is_sensitive_path(&rel_display(root, &m.path)))
+            .collect();
+        (total - kept.len(), kept)
+    });
+    match found {
         Err(e) => ToolResult::err(e),
-        Ok(m) if m.is_empty() => ToolResult::ok("No matches."),
-        Ok(m) => {
+        Ok((hidden, m)) if m.is_empty() => ToolResult::ok(if hidden > 0 {
+            format!("No matches outside sensitive files ({hidden} hidden; read_file asks the user for those).")
+        } else {
+            "No matches.".to_string()
+        }),
+        Ok((hidden, mut m)) => {
+            m.truncate(100);
             let n = m.len();
             let mut out: String = m
                 .iter()
@@ -446,6 +635,11 @@ fn search(root: &Path, query: &str, regex: bool, case_sensitive: bool) -> ToolRe
                 .join("\n");
             if n >= 100 {
                 out.push_str("\n... (stopped at 100 matches; refine the query)");
+            }
+            if hidden > 0 {
+                out.push_str(&format!(
+                    "\n({hidden} match(es) in files that may hold secrets were left out)"
+                ));
             }
             ToolResult::ok(out)
         }
@@ -680,7 +874,7 @@ mod tests {
     }
 
     fn run(d: &tempfile::TempDir, c: ToolCall) -> ToolResult {
-        execute(d.path(), &c, &AtomicBool::new(false))
+        execute(d.path(), &c, &AtomicBool::new(false), false)
     }
 
     #[test]
@@ -859,11 +1053,231 @@ mod tests {
 
     #[test]
     fn risk_levels() {
-        assert_eq!(risk("read_file"), Risk::ReadOnly);
-        assert_eq!(risk("search"), Risk::ReadOnly);
-        assert_eq!(risk("edit_file"), Risk::Edit);
-        assert_eq!(risk("write_file"), Risk::Edit);
-        assert_eq!(risk("run_command"), Risk::Command);
+        let d = ws();
+        let r = |name: &str, input: Value| risk_of(d.path(), &call(name, input));
+        assert_eq!(
+            r("read_file", json!({"path": "src/main.rs"})),
+            Risk::ReadOnly
+        );
+        assert_eq!(r("search", json!({"query": "x"})), Risk::ReadOnly);
+        assert_eq!(r("list_files", json!({})), Risk::ReadOnly);
+        assert_eq!(r("edit_file", json!({"path": "src/main.rs"})), Risk::Edit);
+        assert_eq!(r("write_file", json!({"path": "new.txt"})), Risk::Edit);
+        assert_eq!(r("run_command", json!({"command": "dir"})), Risk::Command);
+        // Secret-bearing files need approval to read, and to write even with auto-approved edits.
+        assert_eq!(r("read_file", json!({"path": ".env"})), Risk::Sensitive);
+        assert_eq!(
+            r("read_file", json!({"path": "./config/.ENV"})),
+            Risk::Sensitive
+        );
+        assert_eq!(
+            r("read_file", json!({"path": "src/../.env"})),
+            Risk::Sensitive
+        );
+        assert_eq!(
+            r("write_file", json!({"path": ".env.local"})),
+            Risk::Sensitive
+        );
+        assert_eq!(
+            r("edit_file", json!({"path": "keys/server.pem"})),
+            Risk::Sensitive
+        );
+        assert_eq!(
+            r("read_file", json!({"path": ".env.example"})),
+            Risk::ReadOnly
+        );
+    }
+
+    #[test]
+    fn sensitive_path_table() {
+        for p in [
+            ".env",
+            ".env.local",
+            ".env.production",
+            "app/.env",
+            "prod.env",
+            "C:\\proj\\.env",
+            "id_rsa",
+            "id_ed25519",
+            "deploy.pem",
+            "server.key",
+            "cert.pfx",
+            "store.p12",
+            "my.keystore",
+            ".npmrc",
+            ".pypirc",
+            ".netrc",
+            ".git-credentials",
+            "credentials",
+            "credentials.json",
+            "client_secret.json",
+            "secrets.yaml",
+            "terraform.tfstate",
+            "prod.tfvars",
+            "firebase-adminsdk-abc.json",
+            "my-service-account.json",
+            ".ssh/config",
+            ".aws/config",
+            "passwords.kdbx",
+        ] {
+            assert!(is_sensitive_path(p), "{p} should be sensitive");
+        }
+        for p in [
+            ".env.example",
+            ".env.sample",
+            ".env.template",
+            "src/main.rs",
+            "README.md",
+            "environment.rs",
+            "id_rsa.pub",
+            "keyboard.rs",
+            "monkey.txt",
+            "package.json",
+            "Cargo.toml",
+            "secret_santa_app/readme.md".trim_start_matches("secret_santa_app/"),
+        ] {
+            assert!(!is_sensitive_path(p), "{p} should not be sensitive");
+        }
+    }
+
+    #[test]
+    fn sensitive_files_are_refused_without_approval_and_readable_with_it() {
+        let d = ws();
+        fs::write(d.path().join(".env"), "API_KEY=hunter2\n").unwrap();
+        let c = call("read_file", json!({"path": ".env"}));
+        let denied = execute(d.path(), &c, &AtomicBool::new(false), false);
+        assert!(
+            denied.is_error && denied.content.contains("approval"),
+            "{}",
+            denied.content
+        );
+        assert!(!denied.content.contains("hunter2"));
+        let allowed = execute(d.path(), &c, &AtomicBool::new(false), true);
+        assert!(!allowed.is_error && allowed.content.contains("hunter2"));
+        // Writing to it is refused the same way.
+        let w = call("write_file", json!({"path": ".env", "content": "X=1"}));
+        assert!(execute(d.path(), &w, &AtomicBool::new(false), false).is_error);
+        assert_eq!(
+            fs::read_to_string(d.path().join(".env")).unwrap(),
+            "API_KEY=hunter2\n"
+        );
+    }
+
+    #[test]
+    fn search_leaves_out_secret_files() {
+        let d = ws();
+        fs::write(d.path().join(".env"), "TOKEN=findme-secret\n").unwrap();
+        fs::write(d.path().join("keys.pem"), "findme-pem\n").unwrap();
+        fs::write(d.path().join("notes.md"), "findme in notes\n").unwrap();
+        let r = run(&d, call("search", json!({"query": "findme"})));
+        assert!(
+            r.content.starts_with("notes.md:1:"),
+            "paths are relative: {}",
+            r.content
+        );
+        assert!(
+            !r.content.contains("TOKEN")
+                && !r.content.contains("findme-pem")
+                && !r.content.contains("keys.pem")
+        );
+        assert!(
+            r.content.contains("1 match(es)") && r.content.contains("secrets"),
+            "{}",
+            r.content
+        );
+        // Only secret files match: say so instead of "No matches".
+        let r = run(&d, call("search", json!({"query": "hunter-only-here-xyz"})));
+        assert_eq!(r.content, "No matches.");
+        fs::write(d.path().join("secrets.yaml"), "only: zzz-unique\n").unwrap();
+        let r = run(&d, call("search", json!({"query": "zzz-unique"})));
+        assert!(r.content.contains("hidden"), "{}", r.content);
+    }
+
+    #[test]
+    fn large_files_can_be_read_by_range() {
+        let d = tempfile::tempdir().unwrap();
+        let big = d.path().join("big.log");
+        // ~2.4 MB: 200,000 numbered lines.
+        let mut text = String::new();
+        for i in 1..=200_000 {
+            text.push_str(&format!("line {i} of the log\n"));
+        }
+        fs::write(&big, &text).unwrap();
+        assert!(fs::metadata(&big).unwrap().len() > MAX_READ_BYTES);
+        let run = |input: Value| {
+            execute(
+                d.path(),
+                &call("read_file", input),
+                &AtomicBool::new(false),
+                false,
+            )
+        };
+
+        // No range on a big file: a clear message that now tells the truth.
+        let r = run(json!({"path": "big.log"}));
+        assert!(
+            r.is_error && r.content.contains("start_line"),
+            "{}",
+            r.content
+        );
+
+        // A range works, deep into the file.
+        let r = run(json!({"path": "big.log", "start_line": 150000, "end_line": 150002}));
+        assert!(!r.is_error, "{}", r.content);
+        assert!(r.content.contains("150000\tline 150000 of the log"));
+        assert!(r.content.contains("150002\tline 150002 of the log"));
+        assert!(!r.content.contains("150003\t"));
+        assert!(r.content.contains("the file continues"));
+
+        // Just a start line reads up to the per-call limit.
+        let r = run(json!({"path": "big.log", "start_line": 199990}));
+        assert!(
+            !r.is_error && r.content.contains("200000\tline 200000"),
+            "{}",
+            r.content
+        );
+        assert!(!r.content.contains("continues"));
+
+        // Huge ranges are capped; reversed and out-of-range ones are errors.
+        let r = run(json!({"path": "big.log", "start_line": 1, "end_line": 100000}));
+        assert!(
+            r.content.contains("limited to 2000"),
+            "{}",
+            &r.content[r.content.len() - 80..]
+        );
+        assert_eq!(r.content.matches('\t').count(), MAX_RANGE_LINES);
+        assert!(run(json!({"path": "big.log", "start_line": 10, "end_line": 5})).is_error);
+        let r = run(json!({"path": "big.log", "start_line": 500000}));
+        assert!(
+            r.is_error && r.content.contains("200000 lines"),
+            "{}",
+            r.content
+        );
+    }
+
+    #[test]
+    fn small_file_reading_still_works_and_long_lines_are_cut() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(
+            d.path().join("w.txt"),
+            format!("short\n{}\nlast\n", "x".repeat(5000)),
+        )
+        .unwrap();
+        fs::write(d.path().join("e.txt"), "").unwrap();
+        fs::write(d.path().join("bin.dat"), [b'a', 0, b'b']).unwrap();
+        let run = |name: &str| {
+            execute(
+                d.path(),
+                &call("read_file", json!({"path": name})),
+                &AtomicBool::new(false),
+                false,
+            )
+        };
+        let r = run("w.txt");
+        assert!(r.content.contains("[line truncated]") && r.content.contains("     3\tlast"));
+        assert!(r.content.len() < 3000);
+        assert_eq!(run("e.txt").content, "(empty file)");
+        assert!(run("bin.dat").is_error);
     }
 
     #[test]
@@ -937,6 +1351,7 @@ mod tests {
             d.path(),
             &call("run_command", json!({"command": sleeper})),
             &cancel,
+            true,
         );
         assert!(
             r.is_error && r.content.contains("cancelled"),

@@ -6,3 +6,4 @@ license.workspace = true
 
 [dependencies]
 ropey = "1"
+unicode-segmentation = "1"

@@ -354,17 +354,18 @@ impl Cairn {
                     .push(convo::tool_result_block(&call.id, &e, true));
                 continue;
             }
-            let needs_approval = match tools::risk(&call.name) {
+            // Secret-bearing files and commands always ask; plain edits ask unless auto-approved.
+            let needs_approval = match tools::risk_of(&self.root, &call) {
                 Risk::ReadOnly => false,
                 Risk::Edit => !self.agent.auto_edits,
-                Risk::Command => true,
+                Risk::Command | Risk::Sensitive => true,
             };
             if needs_approval {
                 self.agent.awaiting = Some(call);
                 self.show_agent_if_hidden();
                 return;
             }
-            self.run_tool(call, cx);
+            self.run_tool(call, false, cx);
             return;
         }
         // Round finished: return every result in one message and continue.
@@ -392,7 +393,8 @@ impl Cairn {
         self.say("The agent is waiting for your approval");
     }
 
-    fn run_tool(&mut self, call: ToolCall, _cx: &mut Context<Self>) {
+    /// Start a tool call on a background thread. `approved` is true when the user said yes.
+    fn run_tool(&mut self, call: ToolCall, approved: bool, _cx: &mut Context<Self>) {
         self.agent.inflight = true;
         self.agent.set_tool(&call.id, ToolStatus::Running, None);
         if let Some(path) = tools::target_path(&self.root, &call) {
@@ -405,7 +407,7 @@ impl Cairn {
             self.agent.cancel.clone(),
         );
         std::thread::spawn(move || {
-            let result = tools::execute(&root, &call, &cancel);
+            let result = tools::execute(&root, &call, &cancel, approved);
             let _ = tx.send_blocking(AgentMsg::Tool {
                 gen,
                 id: call.id,
@@ -445,7 +447,7 @@ impl Cairn {
         if always_edits {
             self.agent.auto_edits = true;
         }
-        self.run_tool(call, cx);
+        self.run_tool(call, true, cx);
         cx.notify();
     }
 

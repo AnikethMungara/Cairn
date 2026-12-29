@@ -26,7 +26,7 @@ Cairn is GPU-rendered through [GPUI](https://gpui.rs) (the UI framework behind Z
 ## Features
 
 **Editor**
-- Rope-backed buffer with undo/redo, mouse and keyboard selection, multi-line clipboard, auto-indent and soft word wrap.
+- Rope-backed buffer with grouped undo (a typed word is one step), mouse and keyboard selection, multi-line clipboard, auto-indent and soft word wrap. The cursor moves and deletes by whole characters, so emoji and accented letters are never split, and up/down remember your column.
 - Syntax highlighting for Rust, Python, JavaScript, TypeScript, JSON and TOML (large files are highlighted on a background thread).
 - Find and replace in a file, with case, whole-word and regex options.
 
@@ -42,7 +42,7 @@ Cairn is GPU-rendered through [GPUI](https://gpui.rs) (the UI framework behind Z
 
 **AI agent**
 - A Claude-powered chat panel that streams its replies.
-- It reads and searches your project freely. **Writing a file or running a command waits for your approval**, with a diff or the exact command shown first.
+- It reads and searches your project freely. **Writing a file or running a command waits for your approval**, with a diff or the exact command shown first. Files that look like they hold secrets (`.env`, private keys, credential files) need approval even to be read, because their contents would go to the API.
 - It can't touch anything outside the project folder. Stop it at any time.
 - **Undo Last Run** restores every file the agent changed. Conversations and undo checkpoints are saved per project.
 

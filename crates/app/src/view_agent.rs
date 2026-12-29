@@ -55,7 +55,9 @@ fn status_mark(s: ToolStatus) -> (&'static str, u32) {
 impl Cairn {
     fn render_approval(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let call = self.agent.awaiting.as_ref()?;
-        let is_edit = tools::risk(&call.name) == Risk::Edit;
+        let risk = tools::risk_of(&self.root, call);
+        let is_edit = risk == Risk::Edit;
+        let reading = call.name == "read_file";
         let s = |k: &str| call.input[k].as_str().unwrap_or("").to_string();
         let detail: AnyElement = match call.name.as_str() {
             "edit_file" => div()
@@ -94,11 +96,19 @@ impl Cairn {
                 .border_1()
                 .border_color(rgb(0xf9e2af))
                 .rounded_md()
-                .child(div().text_sm().child(if is_edit {
-                    "Allow this file change?"
-                } else {
-                    "Allow this command?"
+                .child(div().text_sm().child(match risk {
+                    Risk::Sensitive if reading => "Allow reading a file that may hold secrets?",
+                    Risk::Sensitive => "Allow a change to a file that may hold secrets?",
+                    Risk::Edit => "Allow this file change?",
+                    _ => "Allow this command?",
                 }))
+                .when(risk == Risk::Sensitive, |d| {
+                    d.child(div().text_xs().text_color(rgb(0xf9e2af)).child(if reading {
+                        "Its contents will be sent to the Anthropic API."
+                    } else {
+                        "The agent can't read it without asking too."
+                    }))
+                })
                 .child(
                     div()
                         .text_xs()
