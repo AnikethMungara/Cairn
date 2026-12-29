@@ -654,13 +654,10 @@ mod tests {
         let (cmd, args): (String, Vec<String>) = if cfg!(windows) {
             (
                 "cmd.exe".into(),
-                vec!["/c".into(), "echo sharedboard-ok && cd".into()],
+                vec!["/c".into(), "echo cairn-ok && cd".into()],
             )
         } else {
-            (
-                "sh".into(),
-                vec!["-c".into(), "echo sharedboard-ok; pwd".into()],
-            )
+            ("sh".into(), vec!["-c".into(), "echo cairn-ok; pwd".into()])
         };
         let t = Terminal::spawn(
             SpawnOptions {
@@ -679,12 +676,12 @@ mod tests {
         let mut text = String::new();
         while Instant::now() < deadline {
             text = t.screen_text();
-            if text.contains("sharedboard-ok") {
+            if text.contains("cairn-ok") {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        assert!(text.contains("sharedboard-ok"), "screen was:\n{text}");
+        assert!(text.contains("cairn-ok"), "screen was:\n{text}");
         assert_eq!(t.size(), (80, 10));
         // A resize is accepted and reflected.
         let mut t = t;

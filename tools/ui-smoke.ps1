@@ -3,7 +3,7 @@
 #   cargo build -p app; powershell -File tools/ui-smoke.ps1
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\uilib.ps1"
-$work = Join-Path $env:TEMP "sharedboard-smoke-$(Get-Random)"
+$work = Join-Path $env:TEMP "cairn-smoke-$(Get-Random)"
 New-Item -ItemType Directory -Force "$work\proj", "$work\shots" | Out-Null
 $env:SB_OUT = "$work\shots"
 $env:APPDATA = "$work\appdata"          # isolate settings and keybindings

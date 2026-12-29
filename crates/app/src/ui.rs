@@ -258,3 +258,64 @@ pub fn window_line(
         caret: caret.filter(|&c| c >= start && c <= end).map(|c| c - start),
     }
 }
+
+/// A multi-line input (chat box): shows up to `max_lines` lines around the cursor.
+pub fn multiline_input(
+    buf: &Buffer,
+    focused: bool,
+    placeholder: &str,
+    max_lines: usize,
+) -> gpui::Div {
+    let (cur_line, cur_col) = buf.cursor_line_col();
+    let total = buf.line_count();
+    let first = (cur_line + 1)
+        .saturating_sub(max_lines)
+        .min(total.saturating_sub(1));
+    let empty = buf.len_chars() == 0;
+    let mut rows: Vec<gpui::AnyElement> = Vec::new();
+    if empty {
+        rows.push(
+            div()
+                .flex()
+                .flex_row()
+                .child(if focused {
+                    caret()
+                } else {
+                    div().into_any_element()
+                })
+                .child(div().text_color(rgb(DIM)).child(placeholder.to_string()))
+                .into_any_element(),
+        );
+    } else {
+        for i in first..(first + max_lines).min(total) {
+            let text = buf.line(i);
+            let caret_col = (focused && i == cur_line).then_some(cur_col);
+            rows.push(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .min_h(px(18.0))
+                    .children(line_pieces(
+                        &text,
+                        &[],
+                        line_selection(buf, i),
+                        &[],
+                        caret_col,
+                    ))
+                    .into_any_element(),
+            );
+        }
+    }
+    div()
+        .flex()
+        .flex_col()
+        .px(px(8.0))
+        .py(px(6.0))
+        .bg(rgb(CRUST))
+        .border_1()
+        .border_color(rgb(if focused { ACCENT } else { SURFACE }))
+        .rounded_sm()
+        .text_sm()
+        .children(rows)
+}

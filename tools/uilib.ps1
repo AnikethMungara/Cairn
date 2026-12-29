@@ -26,7 +26,7 @@ function Assert-Foreground {
   if ([UI]::GetForegroundWindow() -ne $script:p.MainWindowHandle) { throw "app window is not in the foreground; refusing to send input" }
 }
 function Start-App($arg){
-  $script:p = Start-Process C:\Projects\Sharedboard\target\debug\app.exe -ArgumentList $arg -PassThru
+  $script:p = Start-Process C:\Projects\Cairn\target\debug\app.exe -ArgumentList $arg -PassThru
   Start-Sleep 4
   Focus-App
   Start-Sleep 1

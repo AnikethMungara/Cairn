@@ -83,6 +83,12 @@ commands! {
     GitPull,         "git_pull",          "Git: Pull (fast-forward only)", [];
     GitCheckout,     "git_checkout",      "Git: Checkout Branch...",       [];
     GitNewBranch,    "git_new_branch",    "Git: Create Branch...",         [];
+    ShowAgent,       "agent_open",        "Agent: Open Chat",              ["ctrl-shift-a"];
+    AgentSetKey,     "agent_set_key",     "Agent: Set API Key...",         [];
+    AgentClearKey,   "agent_clear_key",   "Agent: Remove Stored API Key",  [];
+    AgentNewChat,    "agent_new_chat",    "Agent: New Chat",               [];
+    AgentStop,       "agent_stop",        "Agent: Stop",                   [];
+    AgentRevert,     "agent_revert",      "Agent: Undo Last Run's File Changes", [];
     OpenKeybindings, "open_keybindings",  "Preferences: Open Keybindings", [];
     ReloadKeybindings, "reload_keybindings", "Preferences: Reload Keybindings", [];
 }

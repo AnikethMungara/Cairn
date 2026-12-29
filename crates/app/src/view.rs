@@ -21,7 +21,7 @@ struct TreeRow {
     is_dir: bool,
 }
 
-fn walk(app: &Sharedboard, dir: &Path, depth: usize, out: &mut Vec<TreeRow>) {
+fn walk(app: &Cairn, dir: &Path, depth: usize, out: &mut Vec<TreeRow>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     let mut entries: Vec<_> = rd.flatten().collect();
     entries.sort_by_key(|e| {
@@ -67,7 +67,7 @@ impl Render for TabGhost {
     }
 }
 
-impl Focusable for Sharedboard {
+impl Focusable for Cairn {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
@@ -115,7 +115,7 @@ pub(crate) fn toggle_button(
         .child(label)
 }
 
-impl Sharedboard {
+impl Cairn {
     fn render_explorer(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut rows = Vec::new();
         walk(self, &self.root, 0, &mut rows);
@@ -838,7 +838,13 @@ impl Sharedboard {
         if p.kind == PaletteKind::Prompt {
             let text_prompt = matches!(
                 p.prompt,
-                Some(PromptKind::NewFile(_) | PromptKind::NewFolder(_) | PromptKind::Rename(_))
+                Some(
+                    PromptKind::NewFile(_)
+                        | PromptKind::NewFolder(_)
+                        | PromptKind::Rename(_)
+                        | PromptKind::NewBranch
+                        | PromptKind::ApiKey
+                )
             );
             return Some(
                 div()
@@ -861,7 +867,16 @@ impl Sharedboard {
                             .rounded_md()
                             .shadow_lg()
                             .child(div().text_sm().child(p.title.clone()))
-                            .when(text_prompt, |d| d.child(input_box(&p.input, true, "")))
+                            .when(text_prompt, |d| {
+                                if matches!(p.prompt, Some(PromptKind::ApiKey)) {
+                                    // Show bullets, never the key.
+                                    let dots =
+                                        buffer::Buffer::from_text(&"•".repeat(p.input.len_chars()));
+                                    d.child(input_box(&dots, true, ""))
+                                } else {
+                                    d.child(input_box(&p.input, true, ""))
+                                }
+                            })
                             .child(
                                 div()
                                     .text_xs()
@@ -1022,7 +1037,7 @@ impl Sharedboard {
     }
 }
 
-impl Render for Sharedboard {
+impl Render for Cairn {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Monospace advance (for mouse hit-testing).
         let family: SharedString = self.settings.font_family.clone().into();
@@ -1034,8 +1049,8 @@ impl Render for Sharedboard {
 
         // Window title follows the active document.
         let title = match self.active_doc_id().and_then(|i| self.doc(i)) {
-            Some(d) => format!("{} — Sharedboard", d.title()),
-            None => "Sharedboard".to_string(),
+            Some(d) => format!("{} — Cairn", d.title()),
+            None => "Cairn".to_string(),
         };
         if title != self.last_title {
             window.set_window_title(&title);
@@ -1099,6 +1114,7 @@ impl Render for Sharedboard {
                     SidebarKind::Explorer => self.render_explorer(cx),
                     SidebarKind::Search => self.render_search(cx),
                     SidebarKind::Git => self.render_git(cx),
+                    SidebarKind::Agent => self.render_agent(cx),
                 })
         });
         let sidebar_divider = self.sidebar_visible.then(|| {

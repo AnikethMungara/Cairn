@@ -20,7 +20,7 @@ fn code_color(code: char) -> u32 {
     }
 }
 
-impl Sharedboard {
+impl Cairn {
     fn git_row(
         &self,
         id: (&'static str, usize),

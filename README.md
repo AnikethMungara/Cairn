@@ -1,6 +1,6 @@
-# Sharedboard
+# Cairn
 
-A native Windows code editor written entirely in Rust, built on [GPUI](https://gpui.rs) (the UI framework behind Zed). Early-stage: the editor, workspace, search, integrated terminal and git panel work; the AI agent and collaboration are planned (see [plan.md](plan.md)).
+A native Windows code editor written entirely in Rust, built on [GPUI](https://gpui.rs) (the UI framework behind Zed). Early-stage: the editor, workspace, search, integrated terminal, git panel and AI agent work; collaboration and language servers are planned (see [plan.md](plan.md)).
 
 ## Build and run
 
@@ -18,11 +18,12 @@ With no argument it opens the current directory. Passing a file opens it inside 
 - **Workspace:** file explorer with new/rename/delete (to the Recycle Bin) and a right-click menu, tabs (drag to reorder or move between panes), split panes in rows and columns with draggable dividers, open folder, new untitled file, Save As.
 - **Search:** fuzzy go-to-file (Ctrl+P), command palette (Ctrl+Shift+P), find in file with replace (Ctrl+F / Ctrl+H), project-wide search and replace on a background thread.
 - **Terminal and git:** a docked ConPTY terminal with tabs (Ctrl+`), and a source-control panel (Ctrl+Shift+G) with stage/unstage, commit, push, pull, branches and diffs.
+- **AI agent (Ctrl+Shift+A):** a Claude coding agent that reads and searches the project freely and asks before it writes files or runs commands, with Stop and an undo for its file changes. Needs an Anthropic API key (`ANTHROPIC_API_KEY`, or "Agent: Set API Key...", which uses Windows Credential Manager).
 - **Safety:** unsaved-change prompts when closing a tab or the window, files changed on disk are reloaded (or flagged if you have unsaved edits), BOM preserved on save.
 
 ## Keybindings
 
-Defaults are listed in the command palette. Override them in `%APPDATA%\Sharedboard\keybindings.toml` (run "Preferences: Open Keybindings" to create a commented template; saving the file reloads it):
+Defaults are listed in the command palette. Override them in `%APPDATA%\Cairn\keybindings.toml` (run "Preferences: Open Keybindings" to create a commented template; saving the file reloads it):
 
 ```toml
 [keybindings]
@@ -32,7 +33,9 @@ Defaults are listed in the command palette. Override them in `%APPDATA%\Sharedbo
 
 ## Settings
 
-`%APPDATA%\Sharedboard\settings.toml` ("Preferences: Open Settings"):
+(Cairn was called Sharedboard at first; settings in `%APPDATA%\Sharedboard` are copied to `%APPDATA%\Cairn` the first time you run it.)
+
+`%APPDATA%\Cairn\settings.toml` ("Preferences: Open Settings"):
 
 ```toml
 font_size = 14
@@ -51,6 +54,7 @@ insert_spaces = true
 | `crates/commands` | commands, keymap, settings |
 | `crates/terminal` | ConPTY shell + VT emulator (`alacritty_terminal`) |
 | `crates/git` | git operations through the `git` CLI |
+| `crates/agent` | Claude API client, agent tools, checkpoints, key storage |
 | `crates/app` | the GPUI application |
 
 ## Testing

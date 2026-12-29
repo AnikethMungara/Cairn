@@ -1,4 +1,4 @@
-# Sharedboard — Plan
+# Cairn — Plan
 
 A native Windows code editor written entirely in Rust, in the style of Zed. It combines DevSync's IDE and collaboration features with Beacon's AI refactoring and analysis engine.
 
@@ -15,7 +15,7 @@ A native Windows code editor written entirely in Rust, in the style of Zed. It c
 
 ## 2. Feature map
 
-| Area | Source | Sharedboard feature |
+| Area | Source | Cairn feature |
 |---|---|---|
 | Editing | Zed | Rope buffer, multi-cursor, tree-sitter highlighting |
 | Workspace | DevSync | File tree, tabs, split panes, project search and replace |
@@ -57,7 +57,7 @@ A native Windows code editor written entirely in Rust, in the style of Zed. It c
 A Cargo workspace of focused crates:
 
 ```
-Sharedboard/
+Cairn/
 ├── Cargo.toml          # workspace
 ├── crates/
 │   ├── app/            # GPUI shell: windows, panels, layout, commands
@@ -85,7 +85,7 @@ Each milestone ends in something runnable and verified.
 - Open a folder, show a file tree, open a file in an editor.
 - Edit, undo and redo, save. Syntax highlighting for Rust, Python, JavaScript, TypeScript, JSON and TOML.
 - Selection (keyboard, mouse drag, double and triple click), clipboard, word movement, virtualized line rendering, scroll follows the cursor.
-- **Done when:** you can open this repo in Sharedboard, edit a file, and save it. Verified by driving the real window: typing, saving, click placement, drag select, double-click select, select-all, copy and paste.
+- **Done when:** you can open this repo in Cairn, edit a file, and save it. Verified by driving the real window: typing, saving, click placement, drag select, double-click select, select-all, copy and paste.
 - Known gaps: no horizontal scroll or soft wrap, no multi-cursor, reparses the whole file on every edit (not incremental), no find in file.
 
 ### M2 — Workspace features (DONE)
@@ -93,7 +93,7 @@ Each milestone ends in something runnable and verified.
 - Up to 3 split panes; the same file open in two panes shares one buffer.
 - Project search and replace (`workspace` crate): case, whole-word and regex toggles, results grouped by file, click to jump to the match, replace-all with a confirm step. Respects `.gitignore`, skips binaries and files over 2 MB.
 - Command palette (Ctrl+Shift+P) and fuzzy go-to-file (Ctrl+P).
-- Remappable keybindings (`commands` crate): defaults overlaid by `%APPDATA%\Sharedboard\keybindings.toml`. "Preferences: Open Keybindings" creates a template, and saving that file reloads the keymap.
+- Remappable keybindings (`commands` crate): defaults overlaid by `%APPDATA%\Cairn\keybindings.toml`. "Preferences: Open Keybindings" creates a template, and saving that file reloads the keymap.
 - Verified by driving the real window: quick-open, tabs, split, hit-testing in the second pane, search, replace-all on disk, custom keybinding and unbinding, dirty-close guard, dirty marker clearing after undo.
 - Gap-fill pass: project search and replace now run on a background thread (stale results are dropped); find-in-file (Ctrl+F, F3 / Shift+F3, case/word/regex, all matches highlighted); vertical splits (Ctrl+Alt+\) with up to 6 panes in a column/row grid; tabs reorder by drag-and-drop (also between panes) or Ctrl+Shift+PageUp/PageDown; the palette scrolls past 12 rows; status messages clear after 8 seconds; search results highlight the match.
 - Second gap-fill pass: replace inside a file (Ctrl+H, one or all), draggable sidebar/column/row dividers, a virtualized project-search list (5000 matches), auto-indent, horizontal scroll, `settings.toml` (font, size, tab size), file create/rename/delete from the explorer (right-click menu, Recycle Bin), open folder, untitled files and Save As (native dialogs), reload of files changed on disk (with a conflict warning when you have unsaved edits), an unsaved-changes prompt on window close, BOM preserved on save.
@@ -106,11 +106,15 @@ Each milestone ends in something runnable and verified.
 - Verified by driving the real window: terminal commands and output, Ctrl+C, scrollback, exit; the git panel, a diff, stage + commit (checked with `git log`), branch create and the branch picker. Unit tests cover key encoding, a real ConPTY command round trip, and the whole git workflow against real temporary repositories.
 - Known gaps: no text selection or copy in the terminal (paste works), no split terminals, no discard-changes action, no merge-conflict UI, pull is fast-forward only, push/pull can't prompt for credentials (they fail with git's message instead).
 
-### M4 — AI agent
-- Streaming chat panel using the Claude API.
-- Tools: list, read, write, search, run command. All paths are confined to the workspace.
-- Plan-before-write behavior and cancellation.
-- Checkpoints: snapshot before agent writes, revert from the UI.
+### M4 — AI agent (DONE, not yet run against the live API)
+- **Agent panel** (Ctrl+Shift+A): streaming chat with Claude through the Messages API (`agent` crate, raw HTTP over `ureq`; there is no Rust SDK). Model defaults to `claude-opus-5-5`, effort `high`, both set in `settings.toml`. Server-side refusal fallbacks and automatic prompt caching are on; thinking blocks are kept and replayed unchanged.
+- **Tools:** `list_files`, `read_file`, `search` (run freely), `write_file`, `edit_file` and `run_command` (each waits for your approval, with a diff or command preview). Everything is confined to the project folder (no `..`, no absolute escapes, no writes inside `.git`). Commands time out (default 60 s, max 300 s) and are killed on stop.
+- **Control:** Stop at any time (kills a running command), reject any action, "Approve edits this session", a 30-step cap per message, and tool input is validated before it runs (eager input streaming means the API doesn't).
+- **Undo:** each run records the original content of every file the agent wrote or edited; "Agent: Undo Last Run's File Changes" restores them (and removes files it created). Open files reload automatically.
+- **API key:** the `ANTHROPIC_API_KEY` environment variable, or "Agent: Set API Key..." which stores it in Windows Credential Manager. It is never written into the project.
+- Verified: 22 unit tests (stream parsing with thinking and split tool JSON, invalid tool JSON, request shape, HTTP errors, cancel, sandbox escapes, every tool, command timeout and cancel, checkpoints) plus a local mock of the API server. Then drove the real window against a scripted mock server: streaming text, an auto-run read, an approval card with a diff for an edit, an approval for a command, the tool-result round trips (request history alternates correctly), the final answer, and Undo restoring the file.
+- **Not verified:** a call to the real Anthropic API. The request shape follows the current API reference, but the first live run is the real test.
+- Known gaps: checkpoints live in memory (lost on restart) and cover write/edit only, not what a command changed; no conversation history between sessions; chat text is plain (code fences get a block, no full Markdown); no image or file attachments; single conversation at a time.
 
 ### M5 — Beacon engine
 - Tree-sitter AST analysis and complexity metrics.
@@ -146,7 +150,7 @@ Each milestone ends in something runnable and verified.
 
 ## 8. Open questions
 
-- Final product name (`Sharedboard` is the working name).
+- ~~Final product name~~ Decided: **Cairn** (renamed from the working name "Sharedboard").
 - Collaboration server: self-hosted relay or peer-to-peer.
 - Which AI providers beyond Claude (DevSync also supports OpenAI).
 - Whether Beacon's benchmarks stay Python-oriented or become language-agnostic.

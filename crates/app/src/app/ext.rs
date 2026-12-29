@@ -54,7 +54,7 @@ fn validate_rel(name: &str, single: bool) -> Result<PathBuf, String> {
     Ok(p.to_path_buf())
 }
 
-impl Sharedboard {
+impl Cairn {
     // ---- documents ------------------------------------------------------------
 
     pub(super) fn add_doc(&mut self, doc: Doc) -> usize {
@@ -377,6 +377,17 @@ impl Sharedboard {
         };
         let Some(kind) = p.prompt.clone() else { return };
         let text = p.input.line(0);
+        if matches!(kind, PromptKind::ApiKey) {
+            match agent::key::save(&text) {
+                Ok(()) => {
+                    self.close_palette();
+                    self.agent.key_source = agent::key::source();
+                    self.say("API key stored in Windows Credential Manager");
+                }
+                Err(e) => self.say(e),
+            }
+            return cx.notify();
+        }
         if matches!(kind, PromptKind::NewBranch) {
             let name = text.trim().to_string();
             if name.is_empty() || name.contains(char::is_whitespace) {
@@ -458,7 +469,7 @@ impl Sharedboard {
                     self.rel_display(&path)
                 ));
             }
-            PromptKind::NewBranch => {}
+            PromptKind::NewBranch | PromptKind::ApiKey => {}
             PromptKind::Quit => {
                 self.allow_close = true;
                 window.remove_window();
@@ -735,5 +746,46 @@ mod tests {
         assert!(matches!(&rows[3], ResRow::Header { count: 1, .. }));
         assert!(matches!(rows[4], ResRow::Item(2)));
         assert!(build_rows(&[]).is_empty());
+    }
+
+    #[test]
+    fn legacy_config_is_copied_once() {
+        let d = tempfile::tempdir().unwrap();
+        let old = d.path().join("Sharedboard");
+        fs::create_dir(&old).unwrap();
+        fs::write(
+            old.join("settings.toml"),
+            "font_size = 17
+",
+        )
+        .unwrap();
+        fs::write(
+            old.join("keybindings.toml"),
+            "[keybindings]
+",
+        )
+        .unwrap();
+        std::env::set_var("APPDATA", d.path());
+        migrate_legacy_config();
+        let new = d.path().join("Cairn");
+        assert_eq!(
+            fs::read_to_string(new.join("settings.toml")).unwrap(),
+            "font_size = 17
+"
+        );
+        assert!(new.join("keybindings.toml").exists());
+        // A second run must not overwrite what the user has since changed.
+        fs::write(
+            new.join("settings.toml"),
+            "font_size = 20
+",
+        )
+        .unwrap();
+        migrate_legacy_config();
+        assert_eq!(
+            fs::read_to_string(new.join("settings.toml")).unwrap(),
+            "font_size = 20
+"
+        );
     }
 }

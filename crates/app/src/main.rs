@@ -2,6 +2,7 @@ mod app;
 mod input;
 mod ui;
 mod view;
+mod view_agent;
 mod view_dock;
 
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use gpui::{prelude::*, px, size, App, Bounds, WindowBounds, WindowOptions};
 use gpui_platform::application;
 
-use app::Sharedboard;
+use app::Cairn;
 
 fn main() {
     let root = std::env::args()
@@ -22,7 +23,7 @@ fn main() {
         Some(stripped) => PathBuf::from(stripped),
         None => root,
     };
-    // `sharedboard <file>` opens that file inside its parent folder.
+    // `cairn <file>` opens that file inside its parent folder.
     let (root, initial) = if root.is_file() {
         (
             root.parent()
@@ -42,7 +43,7 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
-                let view = cx.new(|cx| Sharedboard::new(root, cx));
+                let view = cx.new(|cx| Cairn::new(root, cx));
                 if let Some(f) = initial {
                     view.update(cx, |this, _| {
                         this.open_path(f, window);

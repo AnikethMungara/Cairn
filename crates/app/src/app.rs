@@ -16,8 +16,10 @@ use workspace::{Match, SearchOptions, TextMatch};
 
 use crate::input::{edit_key, Edit};
 
+pub mod agent_ui;
 pub mod dock;
 mod ext;
+pub use agent_ui::{AgentMsg, AgentState, Item, ToolStatus};
 pub use dock::{GitState, TermTab};
 pub use ext::{build_rows, mtime_of};
 
@@ -37,7 +39,7 @@ pub const PALETTE_ROWS: usize = 12;
 pub const SEARCH_LIMIT: usize = 5000;
 
 pub const KEYBINDINGS_TEMPLATE: &str = "\
-# Sharedboard keybindings. Entries here override the defaults.
+# Cairn keybindings. Entries here override the defaults.
 # Format:  \"<modifiers>-<key>\" = \"<command id>\"   (use \"none\" to unbind)
 # Modifiers: ctrl, shift, alt.  Examples:
 #
@@ -125,7 +127,7 @@ impl Doc {
 pub struct Pane {
     /// Layout column; panes sharing a column stack top to bottom.
     pub col: usize,
-    /// Indices into `Sharedboard::docs`.
+    /// Indices into `Cairn::docs`.
     pub tabs: Vec<usize>,
     pub active: usize,
     pub scroll: UniformListScrollHandle,
@@ -162,6 +164,7 @@ pub enum Focus {
     FindReplace,
     Terminal,
     GitMessage,
+    AgentInput,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -169,6 +172,7 @@ pub enum SidebarKind {
     Explorer,
     Search,
     Git,
+    Agent,
 }
 
 #[derive(Clone, Debug)]
@@ -201,6 +205,7 @@ pub enum PromptKind {
     Rename(PathBuf),
     Delete(PathBuf),
     NewBranch,
+    ApiKey,
     Quit,
 }
 
@@ -281,7 +286,7 @@ pub struct TabDrag {
     pub title: String,
 }
 
-pub struct Sharedboard {
+pub struct Cairn {
     pub root: PathBuf,
     pub expanded: HashSet<PathBuf>,
     pub docs: Vec<Option<Doc>>,
@@ -323,6 +328,7 @@ pub struct Sharedboard {
     pub term_counter: usize,
     pub term_wake: async_channel::Sender<()>,
     pub git: GitState,
+    pub agent: AgentState,
 }
 
 pub fn keybindings_path() -> PathBuf {
@@ -330,14 +336,30 @@ pub fn keybindings_path() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("Sharedboard").join("keybindings.toml")
+    base.join("Cairn").join("keybindings.toml")
 }
 
-impl Sharedboard {
+/// Before the rename, settings lived in `%APPDATA%\Sharedboard`. Copy them over once.
+pub fn migrate_legacy_config() {
+    let new_dir = keybindings_path().with_file_name("");
+    let old_dir = new_dir.with_file_name("Sharedboard");
+    if new_dir.exists() || !old_dir.is_dir() {
+        return;
+    }
+    if fs::create_dir_all(&new_dir).is_err() {
+        return;
+    }
+    for name in ["keybindings.toml", "settings.toml"] {
+        let _ = fs::copy(old_dir.join(name), new_dir.join(name));
+    }
+}
+
+impl Cairn {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut expanded = HashSet::new();
         expanded.insert(root.clone());
         let (term_wake, wake_rx) = async_channel::bounded::<()>(1);
+        let (agent_tx, agent_rx) = async_channel::unbounded::<AgentMsg>();
         let mut app = Self {
             root,
             expanded,
@@ -398,6 +420,7 @@ impl Sharedboard {
             term_counter: 0,
             term_wake,
             git: GitState::new(),
+            agent: AgentState::new(agent_tx),
         };
         cx.spawn(async move |this, cx| {
             while wake_rx.recv().await.is_ok() {
@@ -407,6 +430,15 @@ impl Sharedboard {
             }
         })
         .detach();
+        cx.spawn(async move |this, cx| {
+            while let Ok(msg) = agent_rx.recv().await {
+                if this.update(cx, |t, cx| t.on_agent_msg(msg, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        migrate_legacy_config();
         app.load_keymap();
         app.load_settings();
         app.start_disk_watcher(cx);
@@ -640,8 +672,8 @@ impl Sharedboard {
 
     pub fn update_title(&self, window: &mut Window) {
         let t = match self.active_doc_id().and_then(|i| self.doc(i)) {
-            Some(d) => format!("{} — Sharedboard", d.title()),
-            None => "Sharedboard".to_string(),
+            Some(d) => format!("{} — Cairn", d.title()),
+            None => "Cairn".to_string(),
         };
         window.set_window_title(&t);
     }
@@ -874,6 +906,12 @@ impl Sharedboard {
             Command::GitNewBranch => {
                 self.open_prompt(PromptKind::NewBranch, "New branch name".into(), "");
             }
+            Command::ShowAgent => self.show_agent(),
+            Command::AgentSetKey => self.agent_set_key_prompt(),
+            Command::AgentClearKey => self.agent_clear_key(),
+            Command::AgentNewChat => self.agent_new_chat(cx),
+            Command::AgentStop => self.agent_stop(cx),
+            Command::AgentRevert => self.agent_revert(cx),
             Command::OpenKeybindings => {
                 let p = self.keybindings_path.clone();
                 self.open_config_file(p, KEYBINDINGS_TEMPLATE, window);
@@ -937,7 +975,7 @@ impl Sharedboard {
                 if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
                     let t = t.replace("\r\n", "\n");
                     // Single-line inputs take only the first line.
-                    let t = if target == Focus::Editor {
+                    let t = if matches!(target, Focus::Editor | Focus::AgentInput) {
                         t
                     } else {
                         t.lines().next().unwrap_or("").to_string()
@@ -965,6 +1003,7 @@ impl Sharedboard {
             Focus::Find => Some(&mut self.find.input),
             Focus::FindReplace => Some(&mut self.find.replace),
             Focus::GitMessage => Some(&mut self.git.message),
+            Focus::AgentInput => Some(&mut self.agent.input),
             Focus::Terminal => None,
         }
     }
@@ -984,7 +1023,7 @@ impl Sharedboard {
             Focus::SearchQuery | Focus::SearchReplace => self.search.armed = false,
             Focus::Palette => self.refilter_palette(),
             Focus::Find => self.refind(true),
-            Focus::FindReplace | Focus::GitMessage | Focus::Terminal => {}
+            Focus::FindReplace | Focus::GitMessage | Focus::Terminal | Focus::AgentInput => {}
         }
     }
 
@@ -1364,6 +1403,25 @@ impl Sharedboard {
             }
         }
 
+        // Agent chat box: Enter sends, Shift+Enter adds a line, Esc stops or leaves.
+        if self.focus_target == Focus::AgentInput {
+            match key {
+                "enter" if !k.modifiers.shift => {
+                    self.agent_send(cx);
+                    return cx.notify();
+                }
+                "escape" => {
+                    if self.agent.running {
+                        self.agent_stop(cx);
+                    } else {
+                        self.focus_target = Focus::Editor;
+                    }
+                    return cx.notify();
+                }
+                _ => {}
+            }
+        }
+
         // Right-click menu: any key dismisses it.
         if self.context_menu.take().is_some() && key == "escape" {
             return cx.notify();
@@ -1491,15 +1549,15 @@ impl Sharedboard {
 
         // Plain text editing.
         let target = self.focus_target;
-        let multiline = target == Focus::Editor;
-        if multiline && self.active_doc_id().is_none() {
+        let multiline = matches!(target, Focus::Editor | Focus::AgentInput);
+        if target == Focus::Editor && self.active_doc_id().is_none() {
             return;
         }
         let unit = self.settings.indent_unit();
         let Some(buf) = self.focused_buffer() else {
             return;
         };
-        let result = if multiline && key == "enter" && !ctrl {
+        let result = if target == Focus::Editor && key == "enter" && !ctrl {
             buf.insert_newline_indent(&unit);
             Edit::Edited
         } else {

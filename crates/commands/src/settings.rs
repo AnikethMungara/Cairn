@@ -3,6 +3,8 @@
 use serde::Deserialize;
 
 pub const DEFAULT_FONT_FAMILY: &str = "Consolas";
+pub const DEFAULT_AGENT_MODEL: &str = "claude-opus-5-5";
+const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -15,6 +17,12 @@ pub struct Settings {
     pub insert_spaces: bool,
     /// Program for new terminals (default: PowerShell).
     pub terminal_shell: Option<String>,
+    /// Claude model for the agent.
+    pub agent_model: String,
+    /// `low` | `medium` | `high` | `xhigh` | `max`.
+    pub agent_effort: String,
+    /// API endpoint override (for proxies and tests).
+    pub agent_base_url: Option<String>,
 }
 
 impl Default for Settings {
@@ -25,6 +33,9 @@ impl Default for Settings {
             tab_size: 4,
             insert_spaces: true,
             terminal_shell: None,
+            agent_model: DEFAULT_AGENT_MODEL.to_string(),
+            agent_effort: "high".to_string(),
+            agent_base_url: None,
         }
     }
 }
@@ -36,6 +47,9 @@ struct SettingsFile {
     tab_size: Option<usize>,
     insert_spaces: Option<bool>,
     terminal_shell: Option<String>,
+    agent_model: Option<String>,
+    agent_effort: Option<String>,
+    agent_base_url: Option<String>,
 }
 
 impl Settings {
@@ -72,6 +86,17 @@ impl Settings {
             s.insert_spaces = v;
         }
         s.terminal_shell = f.terminal_shell.filter(|v| !v.trim().is_empty());
+        if let Some(m) = f.agent_model.filter(|m| !m.trim().is_empty()) {
+            s.agent_model = m.trim().to_string();
+        }
+        if let Some(e) = f.agent_effort {
+            if EFFORTS.contains(&e.as_str()) {
+                s.agent_effort = e;
+            } else {
+                warnings.push(format!("agent_effort {e:?} must be one of {EFFORTS:?}"));
+            }
+        }
+        s.agent_base_url = f.agent_base_url.filter(|v| !v.trim().is_empty());
         Ok((s, warnings))
     }
 
@@ -91,12 +116,14 @@ impl Settings {
 }
 
 pub const TEMPLATE: &str = "\
-# Sharedboard settings. Delete a line to restore its default.
+# Cairn settings. Delete a line to restore its default.
 font_size = 14
 font_family = \"Consolas\"   # the editor assumes a monospace font
 tab_size = 4
 insert_spaces = true
 # terminal_shell = \"pwsh.exe\"   # program new terminals run (default: PowerShell)
+# agent_model = \"claude-opus-5-5\"
+# agent_effort = \"high\"        # low, medium, high, xhigh or max
 ";
 
 #[cfg(test)]

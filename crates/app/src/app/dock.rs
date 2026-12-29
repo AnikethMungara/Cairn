@@ -91,7 +91,7 @@ pub fn diff_spans(text: &str) -> Vec<Vec<Span>> {
         .collect()
 }
 
-impl Sharedboard {
+impl Cairn {
     // ---- terminal ---------------------------------------------------------------
 
     pub fn on_terminal_wakeup(&mut self, cx: &mut Context<Self>) {
