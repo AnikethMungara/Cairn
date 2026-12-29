@@ -1,0 +1,12 @@
+[package]
+name = "workspace"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+ignore = "0.4"
+regex = "1"
+
+[dev-dependencies]
+tempfile = "3"

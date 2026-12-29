@@ -1,0 +1,11 @@
+﻿[workspace]
+resolver = "2"
+members = ["crates/buffer", "crates/app", "crates/syntax", "crates/workspace", "crates/commands"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+
+
+

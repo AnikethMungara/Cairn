@@ -1,0 +1,64 @@
+# Sharedboard
+
+A native Windows code editor written entirely in Rust, built on [GPUI](https://gpui.rs) (the UI framework behind Zed). Early-stage: the editor, workspace and search features work; the terminal, git, AI agent and collaboration are planned (see [plan.md](plan.md)).
+
+## Build and run
+
+Requires Rust (stable, MSVC toolchain) and the Visual Studio C++ build tools.
+
+```
+cargo run --release -p app -- <folder or file>
+```
+
+With no argument it opens the current directory. Passing a file opens it inside its parent folder.
+
+## What works today
+
+- **Editor:** rope-backed buffer, undo/redo, selection (keyboard, mouse, double/triple click), clipboard, word movement, auto-indent, horizontal scroll, tree-sitter highlighting (Rust, Python, JavaScript, TypeScript, JSON, TOML).
+- **Workspace:** file explorer with new/rename/delete (to the Recycle Bin) and a right-click menu, tabs (drag to reorder or move between panes), split panes in rows and columns with draggable dividers, open folder, new untitled file, Save As.
+- **Search:** fuzzy go-to-file (Ctrl+P), command palette (Ctrl+Shift+P), find in file with replace (Ctrl+F / Ctrl+H), project-wide search and replace on a background thread.
+- **Safety:** unsaved-change prompts when closing a tab or the window, files changed on disk are reloaded (or flagged if you have unsaved edits), BOM preserved on save.
+
+## Keybindings
+
+Defaults are listed in the command palette. Override them in `%APPDATA%\Sharedboard\keybindings.toml` (run "Preferences: Open Keybindings" to create a commented template; saving the file reloads it):
+
+```toml
+[keybindings]
+"ctrl-k" = "command_palette"
+"ctrl-p" = "none"          # unbind
+```
+
+## Settings
+
+`%APPDATA%\Sharedboard\settings.toml` ("Preferences: Open Settings"):
+
+```toml
+font_size = 14
+font_family = "Consolas"   # the editor assumes a monospace font
+tab_size = 4
+insert_spaces = true
+```
+
+## Layout
+
+| Crate | Role |
+|---|---|
+| `crates/buffer` | text buffer: rope, cursor, selection, undo/redo, auto-indent |
+| `crates/syntax` | tree-sitter highlighting |
+| `crates/workspace` | file listing, fuzzy matching, project and in-file search/replace |
+| `crates/commands` | commands, keymap, settings |
+| `crates/app` | the GPUI application |
+
+## Testing
+
+```
+cargo test --workspace
+cargo clippy --workspace --all-targets
+```
+
+`tools/ui-smoke.ps1` drives the real window (keystrokes and file checks) on an unlocked Windows desktop.
+
+## Known limitations
+
+No word wrap, no multi-cursor, syntax highlighting reparses the whole file on each edit (skipped above 2 MB), the editor assumes a monospace font, and there is no installer or app icon yet.
