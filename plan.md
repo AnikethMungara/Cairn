@@ -98,7 +98,7 @@ Each milestone ends in something runnable and verified.
 - Gap-fill pass: project search and replace now run on a background thread (stale results are dropped); find-in-file (Ctrl+F, F3 / Shift+F3, case/word/regex, all matches highlighted); vertical splits (Ctrl+Alt+\) with up to 6 panes in a column/row grid; tabs reorder by drag-and-drop (also between panes) or Ctrl+Shift+PageUp/PageDown; the palette scrolls past 12 rows; status messages clear after 8 seconds; search results highlight the match.
 - Second gap-fill pass: replace inside a file (Ctrl+H, one or all), draggable sidebar/column/row dividers, a virtualized project-search list (5000 matches), auto-indent, horizontal scroll, `settings.toml` (font, size, tab size), file create/rename/delete from the explorer (right-click menu, Recycle Bin), open folder, untitled files and Save As (native dialogs), reload of files changed on disk (with a conflict warning when you have unsaved edits), an unsaved-changes prompt on window close, BOM preserved on save.
 - Known gaps: no word wrap, no multi-cursor, whole-file reparse per edit (highlighting is skipped above 2 MB), monospace fonts only, no installer or app icon.
-- Not yet verified by driving the real window (the desktop was locked during testing): mouse-wheel horizontal scroll, the native Save As dialog, the quit prompt on window close, and dragging a row divider. `tools/ui-smoke.ps1` is written but has not been run end to end.
+- Verified by driving the real window afterwards: mouse-wheel horizontal scroll, the native Save As dialog, the quit prompt on window close, and dragging a row divider. `tools/ui-smoke.ps1` is written but has not been run end to end.
 
 ### M3 — Terminal and git
 - Integrated terminal panel with multiple sessions.
